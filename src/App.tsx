@@ -4,6 +4,7 @@ import { AppProvider } from './contexts/AppContext';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { ScrollToTop } from './components/ScrollToTop';
+import { CompareBar } from './components/CompareBar';
 
 import { HomePage } from './pages/HomePage';
 import { CollectionsPage } from './pages/CollectionsPage';
@@ -65,6 +66,8 @@ const AppLayout: React.FC = () => {
 
       {/* Footer is displayed ONLY on the landing page (homepage), not in any other pages */}
       {isLandingPage && <Footer />}
+
+      <CompareBar />
     </div>
   );
 };

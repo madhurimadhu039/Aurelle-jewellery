@@ -27,9 +27,9 @@ export const ComparePage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#090806] text-[#F7F1E7] py-10 text-left">
+    <div className="min-h-screen bg-[#090806] text-[#F7F1E7] py-10 pb-24 md:pb-12 text-left">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex justify-between items-end mb-8">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-4 mb-8">
           <div>
             <span className="text-xs uppercase tracking-widest text-[#D8B47A] font-semibold">
               SIDE-BY-SIDE MATRIX
@@ -38,12 +38,23 @@ export const ComparePage: React.FC = () => {
               Compare Jewellery ({comparison.length}/4)
             </h1>
           </div>
-          <button
-            onClick={clearCompare}
-            className="text-xs text-gray-400 hover:text-white underline"
-          >
-            Clear All
-          </button>
+          <div className="flex items-center gap-4">
+            {comparison.length < 4 && (
+              <Link
+                to="/shop"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#D8B47A]/40 text-[#D8B47A] hover:bg-[#D8B47A]/10 text-xs font-semibold transition-colors"
+              >
+                <span>Add More Pieces</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+            )}
+            <button
+              onClick={clearCompare}
+              className="text-xs text-gray-400 hover:text-white underline"
+            >
+              Clear All
+            </button>
+          </div>
         </div>
 
         {/* Responsive Comparison Table */}
@@ -55,16 +66,27 @@ export const ComparePage: React.FC = () => {
                 {comparison.map((p) => (
                   <th key={p.id} className="p-4 min-w-[220px] align-top">
                     <div className="relative aspect-square rounded-lg overflow-hidden bg-black mb-3">
-                      <img src={p.images[0]} alt={p.name} className="w-full h-full object-cover" />
+                      <Link to={`/product/${p.id}`} className="block w-full h-full">
+                        {p.images?.[0] ? (
+                          <img src={p.images[0]} alt={p.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-xs text-gray-500">
+                            No Image
+                          </div>
+                        )}
+                      </Link>
                       <button
                         onClick={() => removeFromCompare(p.id)}
                         className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/80 text-gray-400 hover:text-white flex items-center justify-center"
-                        title="Remove"
+                        title={`Remove ${p.name} from comparison`}
+                        aria-label={`Remove ${p.name} from comparison`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <h4 className="font-serif-luxury text-sm font-bold text-white line-clamp-1">{p.name}</h4>
+                    <Link to={`/product/${p.id}`} className="hover:text-[#D8B47A] transition-colors">
+                      <h4 className="font-serif-luxury text-sm font-bold text-white line-clamp-1">{p.name}</h4>
+                    </Link>
                     <div className="text-sm font-extrabold text-[#D8B47A] mt-1">{formatINR(p.price)}</div>
                     <button
                       onClick={() => addToCart(p, 1)}

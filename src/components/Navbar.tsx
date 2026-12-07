@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { 
   Search, 
   Heart, 
+  Scale,
   User, 
   ShoppingBag, 
   Menu, 
@@ -11,7 +12,7 @@ import {
 import { useApp } from '../contexts/AppContext';
 
 export const Navbar: React.FC = () => {
-  const { cartCount, wishlist, user, isAdmin, logout } = useApp();
+  const { cartCount, wishlist, comparison, user, isAdmin, logout } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -97,6 +98,23 @@ export const Navbar: React.FC = () => {
               >
                 <Search className="w-[18px] h-[18px] stroke-[1.5]" />
               </button>
+
+              {/* Compare */}
+              <Link
+                to="/compare"
+                className={`p-1.5 hover:text-[#D8B47A] transition-colors relative ${
+                  location.pathname === '/compare' ? 'text-[#D8B47A]' : ''
+                }`}
+                aria-label={`Compare Products (${comparison.length})`}
+                title="Compare Products"
+              >
+                <Scale className="w-[18px] h-[18px] stroke-[1.5]" />
+                {comparison.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 bg-[#D8B47A] text-[#090806] text-[9px] font-bold rounded-full flex items-center justify-center">
+                    {comparison.length}
+                  </span>
+                )}
+              </Link>
 
               {/* Wishlist */}
               <Link
@@ -258,6 +276,18 @@ export const Navbar: React.FC = () => {
                 {link.label}
               </Link>
             ))}
+            <Link
+              to="/compare"
+              onClick={() => setMobileMenuOpen(false)}
+              className="flex items-center justify-between text-xs uppercase tracking-wider font-light text-[#D1C7BA] hover:text-[#D8B47A] py-1.5 border-b border-[#18140F]"
+            >
+              <span>Compare Jewellery</span>
+              {comparison.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-[#D8B47A] text-[#090806] text-[10px] font-bold">
+                  {comparison.length}/4
+                </span>
+              )}
+            </Link>
             <Link
               to="/account"
               onClick={() => setMobileMenuOpen(false)}

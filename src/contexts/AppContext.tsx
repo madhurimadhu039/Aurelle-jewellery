@@ -98,8 +98,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  // Comparison state
-  const [comparison, setComparison] = useState<Product[]>([]);
+  // Comparison state persisted to localStorage
+  const [comparison, setComparison] = useState<Product[]>(() => {
+    try {
+      const saved = localStorage.getItem('aurelle_comparison');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // Metal rates state
   const [rates, setRates] = useState<MetalRateData>(() => rateService.getRates());
@@ -186,6 +193,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     localStorage.setItem('aurelle_wishlist', JSON.stringify(wishlist));
   }, [wishlist]);
 
+  useEffect(() => {
+    localStorage.setItem('aurelle_comparison', JSON.stringify(comparison));
+  }, [comparison]);
+
   const showToast = useCallback((message: string, type: 'success' | 'info' | 'gold' | 'error' = 'gold') => {
     const id = Date.now().toString() + Math.random().toString(36).substring(2, 6);
     setToasts((prev) => [...prev, { id, message, type }]);
@@ -269,12 +280,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isInWishlist = (productId: string) => wishlist.some((p) => p.id === productId);
 
   const addToCompare = (product: Product) => {
-    if (comparison.length >= 4) {
-      showToast('You can compare at most 4 jewellery pieces at once', 'info');
-      return;
-    }
     if (comparison.some((p) => p.id === product.id)) {
       removeFromCompare(product.id);
+      return;
+    }
+    if (comparison.length >= 4) {
+      showToast('You can compare at most 4 jewellery pieces at once', 'info');
       return;
     }
     setComparison((prev) => [...prev, product]);
@@ -287,7 +298,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const isInCompare = (productId: string) => comparison.some((p) => p.id === productId);
-  const clearCompare = () => setComparison([]);
+  const clearCompare = () => {
+    setComparison([]);
+    showToast('Comparison list cleared', 'info');
+  };
 
   const refreshRates = async () => {
     setIsRefreshingRates(true);
