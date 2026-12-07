@@ -40,6 +40,7 @@ export const PayDuePage: React.FC = () => {
   const [paymentMode, setPaymentMode] = useState<'UPI' | 'CARD' | 'NET_BANKING'>('UPI');
   const [isProcessing, setIsProcessing] = useState(false);
   const [payModalOpen, setPayModalOpen] = useState(false);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [latestReceipt, setLatestReceipt] = useState<{ receiptNumber: string; amount: number; date: string } | null>(null);
 
   // Close modal on Escape key press (unless payment is processing)
@@ -47,6 +48,7 @@ export const PayDuePage: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && payModalOpen && !isProcessing) {
         setPayModalOpen(false);
+        setPaymentError(null);
       }
     };
     if (payModalOpen) {
@@ -72,30 +74,38 @@ export const PayDuePage: React.FC = () => {
       setVerificationSuccess(null);
       setRecord(undefined);
       setMaskedRecord(undefined);
+      setRequiresContact(false);
+      setContactCheck('');
       return;
     }
 
     setIsVerifying(true);
     setVerificationError(null);
     setVerificationSuccess(null);
+    setRecord(undefined);
+    setMaskedRecord(undefined);
+    setRequiresContact(false);
+    if (contactVal === undefined) {
+      setContactCheck('');
+    }
     setHasSearched(true);
 
     try {
-      const activeContact = contactVal !== undefined ? contactVal : contactCheck;
-      const result = await payDueService.verifyRecord(trimmed, activeContact, user, isAdmin);
+      const result = await payDueService.verifyRecord(trimmed, contactVal, user, isAdmin);
 
       if (result.success && result.record && result.verified) {
         setRecord(result.record);
         setMaskedRecord(undefined);
         setRequiresContact(false);
+        setContactCheck('');
         setPayAmount(result.record.balanceDue);
         setVerificationSuccess(`Record successfully verified with Aurelle Guild Registry for ${result.record.billNumber}`);
         showToast(`Record verified: ${result.record.billNumber}`, 'success');
-      } else if (result.success && result.requiresContact) {
+      } else if (result.requiresContact) {
         setMaskedRecord(result.maskedRecord);
-        setRecord(result.record);
+        setRecord(undefined);
         setRequiresContact(true);
-        setVerificationError(null);
+        setVerificationError(result.error || null);
       } else {
         setRecord(undefined);
         setMaskedRecord(undefined);
@@ -115,16 +125,20 @@ export const PayDuePage: React.FC = () => {
     e.preventDefault();
     if (!record) return;
     if (payAmount <= 0 || payAmount > record.balanceDue) {
-      alert(`Please enter a valid amount between ₹1 and ${formatINR(record.balanceDue)}`);
+      const msg = `Please enter a valid amount between ₹1 and ${formatINR(record.balanceDue)}`;
+      setPaymentError(msg);
+      showToast(msg, 'error');
       return;
     }
 
     setIsProcessing(true);
+    setPaymentError(null);
     try {
       // Record payment against verified database
       const updated = await payDueService.recordPayment(record.id, payAmount, paymentMode, false);
       setRecord({ ...updated });
       setPayModalOpen(false);
+      setPaymentError(null);
 
       const generatedReceipt = updated.paymentsHistory[0];
       setLatestReceipt({
@@ -144,7 +158,9 @@ export const PayDuePage: React.FC = () => {
         });
       } catch {}
     } catch (err: any) {
-      alert(err.message || 'Payment processing error');
+      const msg = err?.message || 'Payment could not be recorded. Please try again.';
+      setPaymentError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsProcessing(false);
     }
@@ -173,6 +189,7 @@ export const PayDuePage: React.FC = () => {
             onSubmit={(e) => {
               e.preventDefault();
               if (!isVerifying) {
+                setContactCheck('');
                 handleVerifyRecord(query);
               }
             }}
@@ -186,7 +203,15 @@ export const PayDuePage: React.FC = () => {
                 value={query}
                 disabled={isVerifying}
                 onChange={(e) => {
-                  setQuery(e.target.value);
+                  const nextQuery = e.target.value;
+                  setQuery(nextQuery);
+                  setContactCheck('');
+                  if (!nextQuery.trim()) {
+                    setRequiresContact(false);
+                    setMaskedRecord(undefined);
+                    setRecord(undefined);
+                    setVerificationSuccess(null);
+                  }
                   if (verificationError) setVerificationError(null);
                 }}
                 className="w-full bg-[#18140F] border border-[#2C2720] rounded-xl pl-11 pr-4 py-3 text-xs sm:text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#D8B47A] disabled:opacity-50"
@@ -301,7 +326,7 @@ export const PayDuePage: React.FC = () => {
         </div>
 
         {/* Verified Record Card */}
-        {record && (
+        {record && !requiresContact && (
           <div className="space-y-6">
             {/* Audit Seal Banner */}
             <div
@@ -414,6 +439,7 @@ export const PayDuePage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setPayAmount(record.balanceDue);
+                      setPaymentError(null);
                       setPayModalOpen(true);
                     }}
                     className="flex-1 py-3.5 px-6 rounded-xl bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
@@ -482,7 +508,10 @@ export const PayDuePage: React.FC = () => {
           <div
             className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain animate-in fade-in duration-200"
             onClick={() => {
-              if (!isProcessing) setPayModalOpen(false);
+              if (!isProcessing) {
+                setPayModalOpen(false);
+                setPaymentError(null);
+              }
             }}
             role="dialog"
             aria-modal="true"
@@ -495,7 +524,10 @@ export const PayDuePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (!isProcessing) setPayModalOpen(false);
+                  if (!isProcessing) {
+                    setPayModalOpen(false);
+                    setPaymentError(null);
+                  }
                 }}
                 disabled={isProcessing}
                 aria-label="Close modal"
@@ -520,6 +552,16 @@ export const PayDuePage: React.FC = () => {
                   <strong>Boutique Payment Clearing:</strong> Payments recorded here instantly reconcile your account balance, register in your customer ledger, and issue an official receipt.
                 </div>
               </div>
+
+              {paymentError && (
+                <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block font-semibold">Payment Sync Notice</strong>
+                    <span>{paymentError}</span>
+                  </div>
+                </div>
+              )}
 
               <form onSubmit={handlePaySubmit} className="space-y-4 text-xs">
                 <div>

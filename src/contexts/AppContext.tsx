@@ -111,6 +111,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // User & Auth state (unauthenticated guests start as null until login / register)
   const [user, setUser] = useState<UserProfile | null>(() => authService.getCurrentUser());
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const hasFetchedAdminProductsRef = React.useRef(false);
 
   // Authentication prompt modal state for unauthenticated cart/wishlist attempts
   const [authModal, setAuthModal] = useState<{
@@ -134,7 +135,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     // Subscribe to product updates
     const unsubscribeProducts = productService.subscribe((updated) => {
-      setProducts(updated.filter((p) => p.isPublished !== false));
+      setProducts(updated.filter((p) => p.isPublished === true));
     });
 
     // Subscribe to rate updates
@@ -142,8 +143,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRates(updatedRates);
     });
 
-    // Initial background sync from Firestore and live bullion rate check
-    productService.fetchFromFirestore().catch(() => {});
+    // Initial background public sync from Firestore and live bullion rate check
+    productService.fetchFromFirestore(false).catch(() => {});
     rateService.initializeRates().then((latest) => {
       if (latest && latest.gold22k !== 8455) {
         setRates(latest);
@@ -156,6 +157,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubscribeRates();
     };
   }, []);
+
+  // Refresh full product catalogue (including unpublished drafts) once verified admin status is active
+  useEffect(() => {
+    if (isAdmin) {
+      if (!hasFetchedAdminProductsRef.current) {
+        hasFetchedAdminProductsRef.current = true;
+        productService.fetchFromFirestore(true).catch(() => {});
+      }
+    } else if (hasFetchedAdminProductsRef.current) {
+      hasFetchedAdminProductsRef.current = false;
+      productService.fetchFromFirestore(false).catch(() => {});
+    }
+  }, [isAdmin]);
 
   // Guard against any residual stale 8455 in state
   useEffect(() => {
@@ -293,8 +307,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const refreshProducts = async () => {
-    const updated = await productService.fetchFromFirestore();
-    setProducts(updated.filter((p) => p.isPublished !== false));
+    const updated = await productService.fetchFromFirestore(isAdmin);
+    setProducts(updated.filter((p) => p.isPublished === true));
   };
 
   const loginCustomer = async (email: string, pass: string): Promise<UserProfile> => {
@@ -328,7 +342,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = async () => {
     await authService.logout();
-    setUser(GUEST_PATRON);
+    setUser(null);
     setIsAdmin(false);
     showToast('Signed out successfully', 'info');
   };

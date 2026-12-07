@@ -101,10 +101,10 @@ export const SchemePage: React.FC = () => {
   const aurelleBonus = monthlyAmount;
   const totalMaturityValue = totalCustomerContribution + aurelleBonus;
 
-  const handleEnrollSubmit = (e: React.FormEvent) => {
+  const handleEnrollSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const created = schemeService.enroll({
+      await schemeService.enroll({
         schemeId: selectedScheme.id,
         monthlyAmount,
         customerName: enrollName.trim(),
@@ -127,6 +127,7 @@ export const SchemePage: React.FC = () => {
         });
       } catch {}
     } catch (err: any) {
+      showToast(err.message || 'Error enrolling in scheme', 'error');
       alert(err.message || 'Error enrolling in scheme');
     }
   };

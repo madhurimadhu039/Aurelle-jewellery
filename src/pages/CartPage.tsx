@@ -5,6 +5,7 @@ import confetti from 'canvas-confetti';
 import { useApp } from '../contexts/AppContext';
 import { productService } from '../services/productService';
 import { orderService } from '../services/orderService';
+import { Order } from '../types';
 
 export const CartPage: React.FC = () => {
   const { cart, removeFromCart, updateQuantity, clearCart, cartSubtotal, formatINR, user } = useApp();
@@ -16,17 +17,35 @@ export const CartPage: React.FC = () => {
   const [checkoutModalOpen, setCheckoutModalOpen] = useState(false);
   const [orderComplete, setOrderComplete] = useState(false);
   const [orderId, setOrderId] = useState('');
+  const [placedOrder, setPlacedOrder] = useState<Order | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
 
   // Form states initialized with logged-in user details if available
   const [formData, setFormData] = useState({
-    name: user?.name || 'Madhurima Sharma',
-    email: user?.email || 'madhurima@example.com',
-    phone: user?.phone || '+91 98765 43210',
-    address: user?.addresses?.[0]?.street || '14B, Altamount Road, Cumballa Hill',
-    city: user?.addresses?.[0]?.city || 'Mumbai',
-    pincode: user?.addresses?.[0]?.pincode || '400026',
+    name: user?.name || '',
+    email: user?.email || '',
+    phone: user?.phone || '',
+    address: user?.addresses?.[0]?.street || '',
+    city: user?.addresses?.[0]?.city || '',
+    pincode: user?.addresses?.[0]?.pincode || '',
     paymentMode: 'UPI',
   });
+
+  // Keep customer checkout details in sync when Firebase auth loads or active patron changes
+  useEffect(() => {
+    if (user && user.uid && user.uid !== 'patron-guest-demo') {
+      setFormData((prev) => ({
+        ...prev,
+        name: user.name || prev.name,
+        email: user.email || prev.email,
+        phone: user.phone || prev.phone,
+        address: user.addresses?.[0]?.street || prev.address,
+        city: user.addresses?.[0]?.city || prev.city,
+        pincode: user.addresses?.[0]?.pincode || prev.pincode,
+      }));
+    }
+  }, [user]);
 
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
@@ -69,70 +88,68 @@ export const CartPage: React.FC = () => {
   const gstAmount = Math.round((validatedSubtotal - discount) * 0.03);
   const finalTotal = validatedSubtotal - discount + gstAmount;
 
-  const handlePlaceOrder = (e: React.FormEvent) => {
+  const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Verify stock availability
-    for (const item of cart) {
-      const liveProd = productService.getById(item.product.id);
-      if (liveProd && liveProd.stock < item.quantity) {
-        alert(`Insufficient vault stock for "${item.product.name}". Only ${liveProd.stock} remaining in vault.`);
-        return;
-      }
+    // Verify patron session
+    if (!user || !user.uid || user.uid === 'patron-guest-demo') {
+      alert('Please sign in to your Aurelle patron account before securing vault orders.');
+      setCheckoutModalOpen(false);
+      navigate('/account');
+      return;
     }
 
-    const newOrderId = `AUR-ORD-${Math.floor(100000 + Math.random() * 900000)}`;
+    setIsSubmitting(true);
+    setOrderError(null);
 
-    // Persist real order record
-    orderService.createOrder({
-      orderNumber: newOrderId,
-      items: cart.map((c) => ({
-        id: c.product.id,
-        name: c.product.name,
-        sku: c.product.sku,
-        price: c.product.price,
-        quantity: c.quantity,
-        image: c.product.images?.[0] || '',
-        purity: c.product.purity,
-      })),
-      subtotal: validatedSubtotal,
-      tax: gstAmount,
-      discount,
-      shipping: 0,
-      total: finalTotal,
-      customer: {
-        name: formData.name,
-        email: formData.email,
-        phone: formData.phone,
-        address: formData.address,
-        city: formData.city,
-        pincode: formData.pincode,
-        state: 'Maharashtra',
-      },
-      paymentMethod: formData.paymentMode as any,
-      paymentStatus: 'PAID',
-      status: 'CONFIRMED',
-    }).catch(() => {});
-
-    // Deduct stock in real time
-    for (const item of cart) {
-      productService.deductStock(item.product.id, item.quantity).catch(() => {});
-    }
-
-    setOrderId(newOrderId);
-    setOrderComplete(true);
-    clearCart();
-
-    // Trigger celebration confetti
     try {
-      confetti({
-        particleCount: 80,
-        spread: 70,
-        origin: { y: 0.6 },
-        colors: ['#D8B47A', '#F7F1E7', '#A98446'],
+      const paymentModeKey =
+        formData.paymentMode === 'Credit/Debit Card' ? 'CARD' :
+        formData.paymentMode === 'Net Banking' ? 'NET_BANKING' : 'UPI';
+
+      const secureOrder = await orderService.createSecureOrder({
+        items: cart.map((c) => ({
+          productId: c.product.id,
+          quantity: c.quantity,
+          selectedSize: c.selectedSize,
+          engravingText: c.engravingText,
+        })),
+        customer: {
+          name: formData.name,
+          email: formData.email,
+          phone: formData.phone,
+          address: formData.address,
+          city: formData.city,
+          pincode: formData.pincode,
+          state: 'Maharashtra',
+        },
+        paymentMethod: paymentModeKey,
+        couponCode: couponApplied ? coupon : undefined,
       });
-    } catch (err) {
-      // safe fallback
+
+      setPlacedOrder(secureOrder);
+      setOrderId(secureOrder.orderNumber);
+      setOrderComplete(true);
+      setCheckoutModalOpen(false);
+      clearCart();
+
+      // Trigger celebration confetti
+      try {
+        confetti({
+          particleCount: 80,
+          spread: 70,
+          origin: { y: 0.6 },
+          colors: ['#D8B47A', '#F7F1E7', '#A98446'],
+        });
+      } catch (err) {
+        // safe fallback
+      }
+    } catch (err: any) {
+      const msg = err.message || 'Unable to secure order. Please check vault availability.';
+      setOrderError(msg);
+      alert(msg);
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -152,25 +169,27 @@ export const CartPage: React.FC = () => {
           </p>
 
           <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-[11px] text-amber-200 text-left mb-5">
-            <strong>Payment Notice (Demo Environment):</strong> Online payment processing gateway is currently in sandbox/pending configuration. No live bank deduction was made.
+            <strong>Payment Notice:</strong> Your order has been securely registered in the vault registry with initial status <strong>PENDING</strong>. Payment gateway settlement will be finalized in the subsequent payment phase.
           </div>
 
           <div className="bg-[#18140F] border border-[#2B2319] rounded-xl p-4 text-xs text-left mb-6 space-y-2">
             <div className="flex justify-between">
               <span className="text-gray-400">Recipient:</span>
-              <span className="text-white font-medium">{formData.name}</span>
+              <span className="text-white font-medium">{placedOrder?.customer.name || formData.name}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-gray-400">Delivery Address:</span>
-              <span className="text-white font-medium">{formData.address}, {formData.city}</span>
+              <span className="text-white font-medium">{placedOrder?.customer.address || formData.address}, {placedOrder?.customer.city || formData.city}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-gray-400">Payment Status:</span>
-              <span className="text-[#D8B47A] font-medium">{formData.paymentMode} (Demo Registration)</span>
+              <span className="text-amber-400 font-medium">
+                {placedOrder?.paymentStatus || 'PENDING'} ({placedOrder?.status || 'PLACED'})
+              </span>
             </div>
             <div className="flex justify-between pt-2 border-t border-[#241F18]">
               <span className="text-gray-400 font-semibold">Total Value:</span>
-              <span className="text-[#D8B47A] font-bold text-sm">{formatINR(finalTotal)}</span>
+              <span className="text-[#D8B47A] font-bold text-sm">{formatINR(placedOrder?.total || finalTotal)}</span>
             </div>
           </div>
           <div className="flex gap-3">
@@ -395,6 +414,7 @@ export const CartPage: React.FC = () => {
                 <input
                   type="text"
                   required
+                  placeholder="e.g. Madhurima Sharma"
                   value={formData.name}
                   onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                   className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl p-2.5 text-white focus:outline-none"
@@ -407,6 +427,7 @@ export const CartPage: React.FC = () => {
                   <input
                     type="email"
                     required
+                    placeholder="patron@example.com"
                     value={formData.email}
                     onChange={(e) => setFormData({ ...formData, email: e.target.value })}
                     className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl p-2.5 text-white focus:outline-none"
@@ -417,6 +438,7 @@ export const CartPage: React.FC = () => {
                   <input
                     type="tel"
                     required
+                    placeholder="+91 98765 43210"
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                     className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl p-2.5 text-white focus:outline-none"
@@ -429,6 +451,7 @@ export const CartPage: React.FC = () => {
                 <input
                   type="text"
                   required
+                  placeholder="Flat / House / Street Address"
                   value={formData.address}
                   onChange={(e) => setFormData({ ...formData, address: e.target.value })}
                   className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl p-2.5 text-white focus:outline-none"
@@ -441,6 +464,7 @@ export const CartPage: React.FC = () => {
                   <input
                     type="text"
                     required
+                    placeholder="Mumbai"
                     value={formData.city}
                     onChange={(e) => setFormData({ ...formData, city: e.target.value })}
                     className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl p-2.5 text-white focus:outline-none"
@@ -451,6 +475,7 @@ export const CartPage: React.FC = () => {
                   <input
                     type="text"
                     required
+                    placeholder="400026"
                     value={formData.pincode}
                     onChange={(e) => setFormData({ ...formData, pincode: e.target.value })}
                     className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl p-2.5 text-white focus:outline-none"
@@ -478,6 +503,12 @@ export const CartPage: React.FC = () => {
                 </div>
               </div>
 
+              {orderError && (
+                <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-[11px] text-rose-300">
+                  {orderError}
+                </div>
+              )}
+
               <div className="pt-4 border-t border-[#241F18] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <span className="text-gray-400 block text-[11px]">Payable Amount</span>
@@ -485,9 +516,10 @@ export const CartPage: React.FC = () => {
                 </div>
                 <button
                   type="submit"
-                  className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#D8B47A] text-[#090806] font-bold uppercase tracking-wider hover:bg-[#EBD5A8] transition-colors shadow-lg text-xs"
+                  disabled={isSubmitting}
+                  className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#D8B47A] text-[#090806] font-bold uppercase tracking-wider hover:bg-[#EBD5A8] transition-colors shadow-lg text-xs disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Confirm &amp; Place Order
+                  {isSubmitting ? 'Securing Vault Order...' : 'Confirm & Place Order'}
                 </button>
               </div>
             </form>

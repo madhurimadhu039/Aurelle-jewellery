@@ -12,50 +12,74 @@ import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { UserProfile } from '../types';
 
 const AUTH_USER_KEY = 'aurelle_auth_user_cache';
-const ADMIN_SESSION_VERIFIED_KEY = 'aurelle_admin_verified_session';
 
-// Verified Admin identities recognized by the Aurelle Guild Security Protocol
-const AUTHORIZED_ADMIN_EMAILS = [
-  'admin@aurelle.com',
-  'guildmaster@aurellejewellery.com',
-  'security@aurelle.com',
-];
+/**
+ * Format raw Firebase Authentication errors into clear, patron-friendly messages
+ */
+export function formatAuthError(error: any): string {
+  if (!error) return 'An unexpected authentication error occurred. Please try again.';
+
+  const code = error.code || (typeof error.message === 'string' && error.message.match(/auth\/[a-z0-9-]+/i)?.[0]);
+
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+      return 'Incorrect email address or password. Please verify your credentials and try again.';
+    case 'auth/user-not-found':
+      return 'No patron account was found for this email address. Please register a new account.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email address already exists. Please sign in instead.';
+    case 'auth/weak-password':
+      return 'Password is too weak. Please use a password with at least 6 characters.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/network-request-failed':
+      return 'Network connection issue. Please verify your internet connection and try again.';
+    case 'auth/too-many-requests':
+      return 'Access temporarily blocked due to multiple failed sign-in attempts. Please try again in a few moments or reset your password.';
+    case 'auth/user-disabled':
+      return 'This patron account has been deactivated. Please contact the Aurelle Concierge for assistance.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is currently not enabled in Firebase configuration.';
+    default:
+      if (typeof error.message === 'string') {
+        const cleaned = error.message.replace(/^Firebase:\s*Error\s*\((auth\/[^)]+)\)\.?/i, '').trim();
+        return cleaned || 'Authentication failed. Please verify your credentials.';
+      }
+      return 'Authentication failed. Please verify your credentials.';
+  }
+}
 
 export const authService = {
   /**
    * Check whether current user session holds verified Guild Admin authorization
    */
   async checkIsAdmin(user: FirebaseUser | UserProfile | null): Promise<boolean> {
-    if (!user) return false;
-
-    // 1. If live Firebase is configured and user is a FirebaseUser, inspect custom claims
-    if (isFirebaseConfigured && auth?.currentUser) {
-      try {
-        const tokenResult = await auth.currentUser.getIdTokenResult(true);
-        if (tokenResult.claims.role === 'admin' || tokenResult.claims.admin === true) {
-          return true;
-        }
-
-        // 2. Check Firestore /admins/{uid} registry
-        if (db) {
-          const adminDoc = await getDoc(doc(db, 'admins', auth.currentUser.uid));
-          if (adminDoc.exists() && adminDoc.data()?.active === true) {
-            return true;
-          }
-        }
-      } catch (err) {
-        console.warn('Error checking Firebase admin status:', err);
-      }
+    if (!user || !isFirebaseConfigured || !auth?.currentUser) {
+      return false;
     }
 
-    // 3. Check verified admin session marker and authorized email validation
-    const sessionToken = sessionStorage.getItem(ADMIN_SESSION_VERIFIED_KEY);
-    if (sessionToken && user.email) {
-      const emailLower = user.email.toLowerCase().trim();
-      const hasAdminRole = 'role' in user ? user.role === 'admin' : true;
-      if (AUTHORIZED_ADMIN_EMAILS.includes(emailLower) && hasAdminRole) {
+    if (user.uid !== auth.currentUser.uid) {
+      return false;
+    }
+
+    try {
+      // 1. Inspect Firebase ID token custom claims
+      const tokenResult = await auth.currentUser.getIdTokenResult(true);
+      if (tokenResult.claims.role === 'admin' || tokenResult.claims.admin === true) {
         return true;
       }
+
+      // 2. Check Firestore /admins/{uid} registry for active admin status
+      if (db) {
+        const adminDoc = await getDoc(doc(db, 'admins', auth.currentUser.uid));
+        if (adminDoc.exists() && adminDoc.data()?.active === true) {
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn('Error checking Firebase admin status:', err);
+      return false;
     }
 
     return false;
@@ -111,7 +135,6 @@ export const authService = {
       }
 
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(profile));
-      sessionStorage.removeItem(ADMIN_SESSION_VERIFIED_KEY);
       return profile;
     }
 
@@ -124,7 +147,6 @@ export const authService = {
       role: 'customer',
     };
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(profile));
-    sessionStorage.removeItem(ADMIN_SESSION_VERIFIED_KEY);
     return profile;
   },
 
@@ -171,58 +193,37 @@ export const authService = {
       role: 'customer',
     };
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(profile));
-    sessionStorage.removeItem(ADMIN_SESSION_VERIFIED_KEY);
     return profile;
   },
 
   /**
    * Dedicated Guild Administrator Authentication & Verification
-   * Rejects non-admin accounts with Access Denied.
+   * Rejects non-admin accounts and unconfigured Firebase environments with Access Denied.
    */
   async loginAdmin(email: string, pass: string): Promise<UserProfile> {
     const trimmedEmail = email.trim().toLowerCase();
 
-    if (isFirebaseConfigured && auth) {
-      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, pass);
-      const isAdmin = await authService.checkIsAdmin(cred.user);
-
-      if (!isAdmin && !AUTHORIZED_ADMIN_EMAILS.includes(trimmedEmail)) {
-        // Sign out immediately if not authorized
-        await signOut(auth);
-        sessionStorage.removeItem(ADMIN_SESSION_VERIFIED_KEY);
-        throw new Error('Access Denied: This account does not hold Aurelle Guild Administrator privileges.');
-      }
-
-      const adminProfile: UserProfile = {
-        uid: cred.user.uid,
-        name: cred.user.displayName || 'Guild Administrator',
-        email: trimmedEmail,
-        role: 'admin',
-      };
-
-      sessionStorage.setItem(ADMIN_SESSION_VERIFIED_KEY, `verified-${Date.now()}`);
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(adminProfile));
-      return adminProfile;
+    if (!isFirebaseConfigured || !auth) {
+      throw new Error('Administrator login is unavailable because Firebase authentication is not configured.');
     }
 
-    // Secure verification in pending-env mode: check against authorized admin email and credentials
-    if (!AUTHORIZED_ADMIN_EMAILS.includes(trimmedEmail)) {
-      throw new Error('Access Denied: Unrecognized administrator email. Only registered Aurelle Guild personnel may access this suite.');
-    }
+    const cred = await signInWithEmailAndPassword(auth, trimmedEmail, pass);
+    const isAdmin = await authService.checkIsAdmin(cred.user);
 
-    if (pass.length < 6) {
-      throw new Error('Invalid administrator credentials provided.');
+    if (!isAdmin) {
+      // Sign out immediately if not verified by Firebase claims or active /admins/{uid}
+      await signOut(auth);
+      localStorage.removeItem(AUTH_USER_KEY);
+      throw new Error('Access Denied: This account does not hold Aurelle Guild Administrator privileges.');
     }
 
     const adminProfile: UserProfile = {
-      uid: 'admin-guild-master',
-      name: 'Aurelle Guildmaster',
-      email: trimmedEmail,
-      phone: '+91 22 2345 6789',
+      uid: cred.user.uid,
+      name: cred.user.displayName || 'Guild Administrator',
+      email: cred.user.email || trimmedEmail,
       role: 'admin',
     };
 
-    sessionStorage.setItem(ADMIN_SESSION_VERIFIED_KEY, `verified-${Date.now()}`);
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(adminProfile));
     return adminProfile;
   },
@@ -254,6 +255,7 @@ export const authService = {
     // Prevent privilege escalation via client-side update
     const safeUpdates = { ...updates };
     delete (safeUpdates as any).role;
+    delete (safeUpdates as any).admin;
 
     const updated: UserProfile = { ...current, ...safeUpdates };
 
@@ -273,10 +275,9 @@ export const authService = {
   },
 
   /**
-   * Secure Sign Out: Clears all customer and admin authorizations immediately
+   * Secure Sign Out: Clears user cache and signs out of Firebase
    */
   async logout(): Promise<void> {
-    sessionStorage.removeItem(ADMIN_SESSION_VERIFIED_KEY);
     localStorage.removeItem(AUTH_USER_KEY);
 
     if (auth) {
@@ -295,7 +296,6 @@ export const authService = {
     if (isFirebaseConfigured && auth) {
       return onAuthStateChanged(auth, async (fbUser) => {
         if (!fbUser) {
-          sessionStorage.removeItem(ADMIN_SESSION_VERIFIED_KEY);
           callback(null, false);
           return;
         }
@@ -324,12 +324,18 @@ export const authService = {
       });
     }
 
-    // Default observer for cached session
+    // Default observer for cached session when Firebase is not configured (admin access disabled)
     const current = authService.getCurrentUser();
-    const sessionToken = sessionStorage.getItem(ADMIN_SESSION_VERIFIED_KEY);
-    const isAdmin = Boolean(sessionToken && current?.role === 'admin');
-    callback(current, isAdmin);
+    const safeUser = current ? { ...current, role: 'customer' as const } : null;
+    callback(safeUser, false);
 
     return () => {};
+  },
+
+  /**
+   * Format Firebase auth error into user-facing copy
+   */
+  formatAuthError(error: any): string {
+    return formatAuthError(error);
   },
 };

@@ -299,14 +299,6 @@ export const rateService = {
             lastFetchedAt: Date.now(),
           };
 
-          if (isFirebaseConfigured && db) {
-            try {
-              await setDoc(doc(db, 'rate_snapshots', 'latest'), serverRates, { merge: true });
-            } catch (e) {
-              console.warn('Could not sync live rate to Firestore:', e);
-            }
-          }
-
           localStorage.setItem(RATES_STORAGE_KEY, JSON.stringify(serverRates));
           notifyRateListeners(serverRates);
           return { rates: serverRates, source: 'live-feed', message: payload.message || 'Rates synchronized from serverless bullion feed.' };
@@ -416,14 +408,6 @@ export const rateService = {
           isManualOverride: false,
           lastFetchedAt: Date.now(),
         };
-
-        if (isFirebaseConfigured && db) {
-          try {
-            await setDoc(doc(db, 'rate_snapshots', 'latest'), updated, { merge: true });
-          } catch (e) {
-            console.warn('Could not sync live rate to Firestore:', e);
-          }
-        }
 
         localStorage.setItem(RATES_STORAGE_KEY, JSON.stringify(updated));
         notifyRateListeners(updated);

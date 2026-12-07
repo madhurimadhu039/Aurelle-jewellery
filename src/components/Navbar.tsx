@@ -134,70 +134,73 @@ export const Navbar: React.FC = () => {
                   <User className="w-[18px] h-[18px] stroke-[1.5]" />
                 </button>
 
-                {accountDropdownOpen && (
-                  <div 
-                    className="absolute right-0 mt-3 w-60 rounded-xl bg-[#110E0B] border border-[#2A231A] shadow-2xl py-2 z-50 text-xs text-left"
-                    onClick={() => setAccountDropdownOpen(false)}
-                  >
-                    <div className="px-4 py-2.5 border-b border-[#241F18]">
-                      {user ? (
+                {accountDropdownOpen && (() => {
+                  const isRegisteredUser = Boolean(user && user.uid && user.uid !== 'patron-guest-demo');
+                  return (
+                    <div 
+                      className="absolute right-0 mt-3 w-60 rounded-xl bg-[#110E0B] border border-[#2A231A] shadow-2xl py-2 z-50 text-xs text-left"
+                      onClick={() => setAccountDropdownOpen(false)}
+                    >
+                      <div className="px-4 py-2.5 border-b border-[#241F18]">
+                        {isRegisteredUser && user ? (
+                          <>
+                            <p className="font-semibold text-white">{user.name || 'Patron'}</p>
+                            <p className="text-[11px] text-gray-400 truncate">{user.email}</p>
+                            <span className={`inline-block mt-1 text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
+                              isAdmin 
+                                ? 'bg-[#D8B47A]/20 text-[#D8B47A] border border-[#D8B47A]/40' 
+                                : 'bg-gray-800 text-gray-300'
+                            }`}>
+                              {isAdmin ? 'Guild Administrator' : 'Registered Patron'}
+                            </span>
+                          </>
+                        ) : (
+                          <div>
+                            <p className="font-semibold text-white">Welcome, Guest</p>
+                            <Link 
+                              to="/account"
+                              className="inline-block mt-1.5 px-3 py-1 bg-[#D8B47A] text-[#090806] font-bold text-[10px] rounded uppercase tracking-wider hover:bg-[#EBD5A8] transition-colors"
+                            >
+                              Sign In / Register
+                            </Link>
+                          </div>
+                        )}
+                      </div>
+                      {isRegisteredUser && (
                         <>
-                          <p className="font-semibold text-white">{user.name || 'Patron'}</p>
-                          <p className="text-[11px] text-gray-400 truncate">{user.email}</p>
-                          <span className={`inline-block mt-1 text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${
-                            isAdmin 
-                              ? 'bg-[#D8B47A]/20 text-[#D8B47A] border border-[#D8B47A]/40' 
-                              : 'bg-gray-800 text-gray-300'
-                          }`}>
-                            {isAdmin ? 'Guild Administrator' : 'Registered Patron'}
-                          </span>
+                          <Link to="/account" className="block px-4 py-2 hover:bg-[#1A1611] text-white font-medium">My Patron Dashboard</Link>
+                          <Link to="/passport" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Heirloom Passport™</Link>
+                          <Link to="/schemes" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Jewellery Schemes</Link>
+                          <Link to="/pay-due" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Pay Due Invoices</Link>
+                          <Link to="/ledger" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">My Ledger Statement</Link>
+                          <Link to="/add-existing" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Add Existing Jewellery</Link>
+                          
+                          <div className="border-t border-[#241F18] my-1" />
                         </>
-                      ) : (
-                        <div>
-                          <p className="font-semibold text-white">Welcome, Guest</p>
-                          <Link 
-                            to="/account"
-                            className="inline-block mt-1.5 px-3 py-1 bg-[#D8B47A] text-[#090806] font-bold text-[10px] rounded uppercase tracking-wider hover:bg-[#EBD5A8] transition-colors"
-                          >
-                            Sign In / Register
-                          </Link>
-                        </div>
+                      )}
+                      
+                      <Link 
+                        to="/admin" 
+                        className={`block px-4 py-2 font-medium ${
+                          isAdmin 
+                            ? 'bg-[#D8B47A]/15 text-[#D8B47A] hover:bg-[#D8B47A]/25' 
+                            : 'text-gray-400 hover:text-[#D8B47A] hover:bg-[#1A1611]'
+                        }`}
+                      >
+                        {isAdmin ? '✦ Admin Control Center' : 'Guild Admin Access'}
+                      </Link>
+
+                      {isRegisteredUser && (
+                        <button
+                          onClick={() => logout()}
+                          className="w-full text-left px-4 py-2 text-rose-400 hover:bg-[#1A1611] text-xs font-medium"
+                        >
+                          Sign Out
+                        </button>
                       )}
                     </div>
-                    {user && (
-                      <>
-                        <Link to="/account" className="block px-4 py-2 hover:bg-[#1A1611] text-white font-medium">My Patron Dashboard</Link>
-                        <Link to="/passport" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Heirloom Passport™</Link>
-                        <Link to="/schemes" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Jewellery Schemes</Link>
-                        <Link to="/pay-due" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Pay Due Invoices</Link>
-                        <Link to="/ledger" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">My Ledger Statement</Link>
-                        <Link to="/add-existing" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Add Existing Jewellery</Link>
-                        
-                        <div className="border-t border-[#241F18] my-1" />
-                      </>
-                    )}
-                    
-                    <Link 
-                      to="/admin" 
-                      className={`block px-4 py-2 font-medium ${
-                        isAdmin 
-                          ? 'bg-[#D8B47A]/15 text-[#D8B47A] hover:bg-[#D8B47A]/25' 
-                          : 'text-gray-400 hover:text-[#D8B47A] hover:bg-[#1A1611]'
-                      }`}
-                    >
-                      {isAdmin ? '✦ Admin Control Center' : 'Guild Admin Access'}
-                    </Link>
-
-                    {user && (
-                      <button
-                        onClick={() => logout()}
-                        className="w-full text-left px-4 py-2 text-rose-400 hover:bg-[#1A1611] text-xs font-medium"
-                      >
-                        Sign Out
-                      </button>
-                    )}
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
               {/* Mobile Hamburger */}

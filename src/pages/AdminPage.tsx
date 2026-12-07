@@ -33,6 +33,8 @@ import { payDueService } from '../services/payDueService';
 import { rateService } from '../services/rateService';
 import { schemeService } from '../services/schemeService';
 import { ledgerService } from '../services/ledgerService';
+import { authService } from '../services/authService';
+import { auth } from '../lib/firebase';
 import { Product, PayDueRecord, ExistingJewellerySubmission, Scheme, SchemeEnrollment, LedgerEntry } from '../types';
 import { MOCK_SUBMISSIONS } from '../data/mockData';
 
@@ -140,6 +142,24 @@ export const AdminPage: React.FC = () => {
   const [ledDesc, setLedDesc] = useState('');
   const [ledNotes, setLedNotes] = useState('');
 
+  // Sync Pay Dues and Ledgers from Firestore for Admin
+  useEffect(() => {
+    payDueService.fetchFromFirestore(undefined, true).then((dues) => {
+      if (dues && dues.length > 0) setPayDues(dues);
+    }).catch(() => {});
+    ledgerService.fetchFromFirestore(undefined, true).then((entries) => {
+      if (entries && entries.length > 0) setLedgerEntries(entries);
+    }).catch(() => {});
+  }, []);
+
+  // Subscribe to product updates so the admin table reflects AppContext's admin Firestore sync
+  useEffect(() => {
+    const unsubscribeProducts = productService.subscribe(() => {
+      setProducts(productService.getAll(true));
+    });
+    return unsubscribeProducts;
+  }, []);
+
   // Listen to keyboard Escape key when modal is open and lock background scroll
   useEffect(() => {
     const isAnyModalOpen = productModalOpen || schemeModalOpen || ledgerModalOpen;
@@ -178,7 +198,7 @@ export const AdminPage: React.FC = () => {
       setAdminPassword('');
       showToast('Aurelle Guild Admin Suite unlocked', 'success');
     } catch (err: any) {
-      setLoginError(err.message || 'Authentication failed. Please check administrator credentials.');
+      setLoginError(authService.formatAuthError(err));
       showToast('Access Denied', 'error');
     } finally {
       setLoginLoading(false);
@@ -248,29 +268,79 @@ export const AdminPage: React.FC = () => {
 
     setSavingProduct(true);
     try {
-      const existing = editingProductId ? productService.getById(editingProductId) : null;
-      const productPayload: Product = {
-        id: editingProductId || ('aur-custom-' + Date.now()),
-        name: prodName.trim(),
-        sku: prodSku.trim() || `AUR-SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-        category: prodCategory as any,
-        description: prodDescription.trim() || 'Handcrafted fine jewellery from Aurelle Guild Masterworks.',
-        price: Number(prodPrice),
-        images: prodImageUrl.trim() ? [prodImageUrl.trim()] : [
-          'https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=800&q=80'
-        ],
-        material: `${prodPurity} Solid Gold`,
-        purity: prodPurity as any,
-        weightGrams: Number(prodWeight),
-        stock: Number(prodStock),
-        style: prodStyle,
-        occasion: existing?.occasion || ['Luxury Daily', 'Anniversary'],
-        isFeatured: existing?.isFeatured ?? true,
-        isPublished: prodPublished,
-        rating: existing?.rating ?? 5.0,
-        reviewsCount: existing?.reviewsCount ?? 1,
-        certification: existing?.certification || 'BIS 916 Guaranteed',
-      };
+      const verifiedAdmin = isAdmin && (await authService.checkIsAdmin(auth?.currentUser));
+      if (!verifiedAdmin) {
+        throw new Error('Access Denied: Verified Guild Administrator privileges are required to save products.');
+      }
+
+      const existing = editingProductId ? productService.getById(editingProductId, true) : null;
+      if (editingProductId && !existing) {
+        throw new Error('Existing product record could not be loaded. Please refresh and try again.');
+      }
+
+      const trimmedImageUrl = prodImageUrl.trim();
+      let resolvedImages: string[];
+      if (existing) {
+        const existingImages = Array.isArray(existing.images) ? existing.images : [];
+        if (trimmedImageUrl) {
+          resolvedImages = [trimmedImageUrl, ...existingImages.slice(1)];
+        } else if (existingImages.length > 1) {
+          resolvedImages = existingImages.slice(1);
+        } else {
+          resolvedImages = [];
+        }
+      } else {
+        resolvedImages = trimmedImageUrl
+          ? [trimmedImageUrl]
+          : ['https://images.unsplash.com/photo-1605100804763-247f67b3557e?auto=format&fit=crop&w=800&q=80'];
+      }
+
+      const resolvedMaterial = existing
+        ? (prodPurity === existing.purity ? existing.material : `${prodPurity} Solid Gold`)
+        : `${prodPurity} Solid Gold`;
+
+      const productPayload: Product = existing
+        ? {
+            ...existing,
+            id: existing.id,
+            name: prodName.trim(),
+            sku: prodSku.trim() || existing.sku,
+            category: prodCategory as any,
+            description: prodDescription.trim(),
+            price: Number(prodPrice),
+            images: resolvedImages,
+            material: resolvedMaterial,
+            purity: prodPurity as any,
+            weightGrams: Number(prodWeight),
+            stock: Number(prodStock),
+            style: prodStyle.trim(),
+            occasion: existing.occasion,
+            isFeatured: existing.isFeatured,
+            isPublished: prodPublished,
+            rating: existing.rating,
+            reviewsCount: existing.reviewsCount,
+            certification: existing.certification,
+          }
+        : {
+            id: 'aur-custom-' + Date.now(),
+            name: prodName.trim(),
+            sku: prodSku.trim() || `AUR-SKU-${Math.floor(1000 + Math.random() * 9000)}`,
+            category: prodCategory as any,
+            description: prodDescription.trim() || 'Handcrafted fine jewellery from Aurelle Guild Masterworks.',
+            price: Number(prodPrice),
+            images: resolvedImages,
+            material: resolvedMaterial,
+            purity: prodPurity as any,
+            weightGrams: Number(prodWeight),
+            stock: Number(prodStock),
+            style: prodStyle,
+            occasion: ['Luxury Daily', 'Anniversary'],
+            isFeatured: true,
+            isPublished: prodPublished,
+            rating: 5.0,
+            reviewsCount: 1,
+            certification: 'BIS 916 Guaranteed',
+          };
 
       await productService.saveProduct(productPayload);
       setProducts(productService.getAll(true));
@@ -478,7 +548,7 @@ export const AdminPage: React.FC = () => {
   };
 
   // Ledger Handlers
-  const handleSaveLedgerEntry = (e: React.FormEvent) => {
+  const handleSaveLedgerEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ledCustomer.trim()) {
       alert('Customer name is required');
@@ -488,32 +558,37 @@ export const AdminPage: React.FC = () => {
       alert('Mandatory audit notes required for ledger adjustments');
       return;
     }
-    ledgerService.addEntry({
-      date: new Date().toISOString().split('T')[0],
-      refNumber: ledRef.trim() || `AUD-ADJ-${Math.floor(100000 + Math.random() * 900000)}`,
-      type: ledType,
-      description: ledDesc.trim() || `Administrative ${ledType} adjustment`,
-      debit: Number(ledDebit) || 0,
-      credit: Number(ledCredit) || 0,
-      customerName: ledCustomer.trim(),
-      customerPhone: ledPhone.trim(),
-      auditAdmin: user?.name || user?.email || 'Authorized Administrator',
-      notes: ledNotes.trim(),
-    });
-    setLedgerEntries(ledgerService.getEntries());
-    setLedgerModalOpen(false);
-    setLedCustomer('');
-    setLedPhone('');
-    setLedRef('');
-    setLedDebit(0);
-    setLedCredit(0);
-    setLedDesc('');
-    setLedNotes('');
-    showToast('Customer ledger entry verified and recorded', 'success');
+    try {
+      await ledgerService.addEntry({
+        date: new Date().toISOString().split('T')[0],
+        refNumber: ledRef.trim() || `AUD-ADJ-${Math.floor(100000 + Math.random() * 900000)}`,
+        type: ledType,
+        description: ledDesc.trim() || `Administrative ${ledType} adjustment`,
+        debit: Number(ledDebit) || 0,
+        credit: Number(ledCredit) || 0,
+        customerName: ledCustomer.trim(),
+        customerPhone: ledPhone.trim(),
+        auditAdmin: user?.name || user?.email || 'Authorized Administrator',
+        notes: ledNotes.trim(),
+      });
+      setLedgerEntries(ledgerService.getEntries());
+      setLedgerModalOpen(false);
+      setLedCustomer('');
+      setLedPhone('');
+      setLedRef('');
+      setLedDebit(0);
+      setLedCredit(0);
+      setLedDesc('');
+      setLedNotes('');
+      showToast('Customer ledger entry verified and recorded', 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save customer ledger entry', 'error');
+      alert(err?.message || 'Failed to save customer ledger entry');
+    }
   };
 
   // Assay Approval with automatic exchange credit to customer ledger
-  const handleApproveSubmissionWithCredit = (sub: ExistingJewellerySubmission) => {
+  const handleApproveSubmissionWithCredit = async (sub: ExistingJewellerySubmission) => {
     const valuationStr = window.prompt(
       `Enter verified assay exchange valuation for ${sub.customerName}'s ${sub.metalType} (${sub.estimatedWeightGrams}g):`,
       '125000'
@@ -525,28 +600,33 @@ export const AdminPage: React.FC = () => {
       return;
     }
 
-    const updated = submissions.map((s) =>
-      s.id === sub.id ? { ...s, status: 'VERIFIED' as const, staffNotes: `Assay Verified: Valuation ₹${valuation.toLocaleString('en-IN')}` } : s
-    );
-    setSubmissions(updated);
-    localStorage.setItem('aurelle_existing_submissions', JSON.stringify(updated));
+    try {
+      // Register exchange credit in Customer Ledger first
+      await ledgerService.addEntry({
+        date: new Date().toISOString().split('T')[0],
+        refNumber: `EXC-ASSAY-${sub.id.slice(-6).toUpperCase()}`,
+        type: 'ADJUSTMENT',
+        description: `Old-Gold Exchange Credit: ${sub.metalType} (${sub.estimatedWeightGrams}g)`,
+        debit: 0,
+        credit: valuation,
+        customerName: sub.customerName,
+        customerPhone: sub.phone,
+        auditAdmin: user?.name || 'Assay Desk Master',
+        notes: `Purity Assay Verified: ${sub.description}`,
+      });
 
-    // Register exchange credit in Customer Ledger
-    ledgerService.addEntry({
-      date: new Date().toISOString().split('T')[0],
-      refNumber: `EXC-ASSAY-${sub.id.slice(-6).toUpperCase()}`,
-      type: 'ADJUSTMENT',
-      description: `Old-Gold Exchange Credit: ${sub.metalType} (${sub.estimatedWeightGrams}g)`,
-      debit: 0,
-      credit: valuation,
-      customerName: sub.customerName,
-      customerPhone: sub.phone,
-      auditAdmin: user?.name || 'Assay Desk Master',
-      notes: `Purity Assay Verified: ${sub.description}`,
-    });
-    setLedgerEntries(ledgerService.getEntries());
+      const updated = submissions.map((s) =>
+        s.id === sub.id ? { ...s, status: 'VERIFIED' as const, staffNotes: `Assay Verified: Valuation ₹${valuation.toLocaleString('en-IN')}` } : s
+      );
+      setSubmissions(updated);
+      localStorage.setItem('aurelle_existing_submissions', JSON.stringify(updated));
+      setLedgerEntries(ledgerService.getEntries());
 
-    showToast(`Assay verified and credit of ₹${valuation.toLocaleString('en-IN')} added to ${sub.customerName}'s ledger!`, 'success');
+      showToast(`Assay verified and credit of ₹${valuation.toLocaleString('en-IN')} added to ${sub.customerName}'s ledger!`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to record assay credit in customer ledger', 'error');
+      alert(err?.message || 'Failed to record assay credit in customer ledger');
+    }
   };
 
   // Update Submission Status

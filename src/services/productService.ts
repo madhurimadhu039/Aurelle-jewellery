@@ -1,19 +1,48 @@
 import { 
   collection, 
-  doc, 
   getDocs, 
-  setDoc, 
-  deleteDoc, 
-  updateDoc 
+  query,
+  where,
 } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../lib/firebase';
+import { auth, db, isFirebaseConfigured } from '../lib/firebase';
+import { authService } from './authService';
 import { Product } from '../types';
 import { MOCK_PRODUCTS } from '../data/mockData';
 
 const PRODUCTS_STORAGE_KEY = 'aurelle_products_db_v7';
+const PRODUCTS_SYNCED_KEY = 'aurelle_products_firestore_synced';
 
 type ProductListener = (products: Product[]) => void;
 const listeners: Set<ProductListener> = new Set();
+let latestFetchSequence = 0;
+let hasSyncedFirestoreInSession = false;
+let inMemoryProductsCache: Product[] | null = null;
+
+function isValidProductId(id: unknown): id is string {
+  if (typeof id !== 'string') {
+    return false;
+  }
+  const trimmed = id.trim();
+  return trimmed.length > 0 && !trimmed.includes('/');
+}
+
+function getDemoProducts(): Product[] {
+  return MOCK_PRODUCTS.map((product) => ({
+    ...product,
+    isPublished: true,
+  }));
+}
+
+function isFirestoreSynced(): boolean {
+  if (hasSyncedFirestoreInSession) {
+    return true;
+  }
+  try {
+    return localStorage.getItem(PRODUCTS_SYNCED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 function notifyListeners(products: Product[]) {
   listeners.forEach((listener) => {
@@ -32,131 +61,203 @@ export const productService = {
   },
 
   getAll(includeUnpublished = false): Product[] {
-    const stored = localStorage.getItem(PRODUCTS_STORAGE_KEY);
+    const synced = isFirestoreSynced();
     let products: Product[] = [];
 
-    if (stored) {
-      try {
-        products = JSON.parse(stored);
-      } catch (e) {
-        console.error('Error reading stored products', e);
-        products = MOCK_PRODUCTS;
-      }
+    if (inMemoryProductsCache !== null) {
+      products = [...inMemoryProductsCache];
     } else {
-      products = MOCK_PRODUCTS;
-      localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(products));
-    }
+      let stored: string | null = null;
+      try {
+        stored = localStorage.getItem(PRODUCTS_STORAGE_KEY);
+      } catch (e) {
+        console.warn('Could not read products from storage', e);
+      }
 
-    let hasUpdatedImages = false;
-
-    // Ensure all default catalogue products are present in cache and synced with latest definitions
-    MOCK_PRODUCTS.forEach((mp) => {
-      const idx = products.findIndex((p) => p.id === mp.id);
-      if (idx === -1) {
-        products.push(mp);
-        hasUpdatedImages = true;
-      } else {
-        const current = products[idx];
-        if (
-          current.name !== mp.name ||
-          current.images?.[0] !== mp.images?.[0] ||
-          current.weightGrams !== mp.weightGrams ||
-          current.price !== mp.price ||
-          current.category !== mp.category ||
-          current.material !== mp.material
-        ) {
-          products[idx] = { ...current, ...mp };
-          hasUpdatedImages = true;
+      let hasValidStoredCache = false;
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) {
+            products = parsed;
+            hasValidStoredCache = true;
+          }
+        } catch (e) {
+          console.error('Error reading stored products', e);
         }
       }
-    });
 
-    // Ensure product images are distinct and not colliding with collection images
-    products = products.map((p) => {
-      const isPublished = p.isPublished !== false; // Default true
-      return { ...p, isPublished };
-    });
-
-    if (hasUpdatedImages && stored) {
-      try {
-        localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(products));
-      } catch (e) {
-        console.warn('Could not update cached products in storage', e);
+      // Seed demo products ONLY when Firestore has never synced and no valid cache exists
+      if (!hasValidStoredCache && !synced) {
+        products = getDemoProducts();
+        try {
+          localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(products));
+        } catch (e) {
+          console.warn('Could not initialize demo products in storage', e);
+        }
       }
     }
 
     if (!includeUnpublished) {
-      return products.filter((p) => p.isPublished !== false && p.id && p.id.startsWith('aur-'));
+      return products.filter((p) => p.isPublished === true && isValidProductId(p?.id));
     }
 
-    return products.filter((p) => p.id && p.id.startsWith('aur-'));
+    return products.filter((p) => isValidProductId(p?.id));
   },
 
-  getById(id: string): Product | undefined {
-    const products = productService.getAll(true);
+  getById(id: string, includeUnpublished = false): Product | undefined {
+    const products = productService.getAll(includeUnpublished);
     return products.find((p) => p.id === id);
   },
 
   /**
-   * Fetch live products from Firebase Firestore
+   * Fetch live products from Firebase Firestore.
+   * Public/customer calls query only products where isPublished == true.
+   * Admin calls (includeUnpublished === true) verify admin status first before querying all products.
    */
-  async fetchFromFirestore(): Promise<Product[]> {
+  async fetchFromFirestore(includeUnpublished = false): Promise<Product[]> {
+    const currentFetchSequence = ++latestFetchSequence;
+    const isVerifiedAdmin = includeUnpublished
+      ? await authService.checkIsAdmin(auth?.currentUser)
+      : false;
+
+    if (currentFetchSequence !== latestFetchSequence) {
+      return [];
+    }
+
     if (isFirebaseConfigured && db) {
       try {
-        const querySnapshot = await getDocs(collection(db, 'products'));
-        if (!querySnapshot.empty) {
-          const remoteProducts: Product[] = [];
-          querySnapshot.forEach((docSnap) => {
-            remoteProducts.push({ id: docSnap.id, ...(docSnap.data() as any) });
-          });
-          localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(remoteProducts));
-          notifyListeners(remoteProducts);
-          return remoteProducts;
+        const productsRef = collection(db, 'products');
+        const targetQuery = isVerifiedAdmin
+          ? productsRef
+          : query(productsRef, where('isPublished', '==', true));
+
+        const querySnapshot = await getDocs(targetQuery);
+
+        if (currentFetchSequence !== latestFetchSequence) {
+          return [];
         }
+
+        const remoteProducts: Product[] = [];
+        querySnapshot.forEach((docSnap) => {
+          const rawData = docSnap.data() as any;
+          // Do not treat a missing isPublished field in Firestore as published
+          const isDocPublished = rawData?.isPublished === true;
+          if (!isVerifiedAdmin && !isDocPublished) {
+            return;
+          }
+          remoteProducts.push({
+            ...rawData,
+            id: docSnap.id,
+            isPublished: isDocPublished,
+          });
+        });
+
+        // Record in-memory sync state and products cache even if localStorage persistence fails
+        hasSyncedFirestoreInSession = true;
+        inMemoryProductsCache = remoteProducts;
+
+        // Write product cache first; only mark Firestore synchronized in storage if cache write succeeds
+        try {
+          localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(remoteProducts));
+          localStorage.setItem(PRODUCTS_SYNCED_KEY, 'true');
+        } catch (storageErr) {
+          console.warn('Could not persist synced products to localStorage:', storageErr);
+        }
+        notifyListeners(remoteProducts);
+        return remoteProducts;
       } catch (err) {
         console.warn('Firestore products fetch error, using local cached catalog:', err);
       }
     }
-    return productService.getAll(true);
+
+    if (currentFetchSequence !== latestFetchSequence) {
+      return [];
+    }
+
+    if (isVerifiedAdmin) {
+      const adminCached = productService.getAll(true);
+      notifyListeners(adminCached);
+      return adminCached;
+    }
+
+    // For non-admin/public fallback (error or offline), scrub any unpublished drafts
+    const publishedOnly = productService.getAll(false);
+    if (inMemoryProductsCache !== null) {
+      inMemoryProductsCache = publishedOnly;
+    }
+    try {
+      localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(publishedOnly));
+    } catch (storageErr) {
+      console.warn('Could not scrub unpublished products in localStorage:', storageErr);
+    }
+    notifyListeners(publishedOnly);
+    return publishedOnly;
   },
 
   /**
    * Save (create or update) product in Firebase & Local Cache
+   * Routes securely through /api/admin/products/save with verified Firebase ID token.
+   * Requires live Firebase configuration and a signed-in user; never mutates local cache on failure.
    */
   async saveProduct(product: Product): Promise<Product> {
-    const cleanProduct: Product = {
+    if (!isFirebaseConfigured || !auth?.currentUser) {
+      throw new Error('Authentication required: Please sign in as a verified administrator to save products.');
+    }
+
+    const requestPayload: Product = {
       ...product,
       isPublished: product.isPublished !== false,
     };
 
-    // Save to Firestore if configured
-    if (isFirebaseConfigured && db) {
-      try {
-        await setDoc(doc(db, 'products', cleanProduct.id), cleanProduct, { merge: true });
-      } catch (err) {
-        console.warn('Error saving product to Firestore:', err);
-      }
+    const idToken = await auth.currentUser.getIdToken();
+    const response = await fetch('/api/admin/products/save', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${idToken}`,
+      },
+      cache: 'no-store',
+      body: JSON.stringify(requestPayload),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success || !data.product) {
+      throw new Error(data.error || 'Failed to save product on server.');
     }
 
-    // Update local cache
+    // Use the server-returned allowlisted product so server-deleted fields are not retained locally
+    const savedProduct: Product = data.product as Product;
+
+    // Update local cache only after confirmed server save
     const current = productService.getAll(true);
-    const existingIndex = current.findIndex((p) => p.id === cleanProduct.id);
+    const existingIndex = current.findIndex((p) => p.id === savedProduct.id);
     if (existingIndex >= 0) {
-      current[existingIndex] = cleanProduct;
+      current[existingIndex] = savedProduct;
     } else {
-      current.unshift(cleanProduct);
+      current.unshift(savedProduct);
     }
 
-    localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(current));
+    inMemoryProductsCache = current;
+    try {
+      localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(current));
+    } catch (storageErr) {
+      console.warn('Could not persist saved product to localStorage:', storageErr);
+    }
     notifyListeners(current);
-    return cleanProduct;
+    return savedProduct;
   },
 
   /**
    * Toggle product publication status (publish / unpublish)
    */
   async togglePublish(id: string): Promise<Product | undefined> {
-    const product = productService.getById(id);
+    const isAdmin = await authService.checkIsAdmin(auth?.currentUser);
+    if (!isAdmin) {
+      throw new Error('Access Denied: Administrator privileges required to update product visibility.');
+    }
+
+    const product = productService.getById(id, true);
     if (!product) return undefined;
 
     const updated: Product = {
@@ -168,29 +269,46 @@ export const productService = {
   },
 
   /**
-   * Deduct stock after order completion
+   * Client-side stock deduction is disabled.
+   * Inventory is deducted atomically inside the server-side /api/orders/create transaction.
    */
-  async deductStock(productId: string, quantity: number): Promise<Product | undefined> {
-    const product = productService.getById(productId);
-    if (!product) return undefined;
-    const newStock = Math.max(0, product.stock - quantity);
-    return productService.saveProduct({ ...product, stock: newStock });
+  async deductStock(_productId: string, _quantity: number): Promise<Product | undefined> {
+    throw new Error('Client-side stock deduction is disabled. Order stock is deducted securely via /api/orders/create.');
   },
 
   /**
    * Delete product from Firebase & Local Cache
+   * Routes securely through /api/admin/products/delete with verified Firebase ID token.
+   * Requires live Firebase configuration and a signed-in user; never deletes locally on failure.
    */
   async deleteProduct(id: string): Promise<void> {
-    if (isFirebaseConfigured && db) {
-      try {
-        await deleteDoc(doc(db, 'products', id));
-      } catch (err) {
-        console.warn('Error deleting product from Firestore:', err);
-      }
+    if (!isFirebaseConfigured || !auth?.currentUser) {
+      throw new Error('Authentication required: Please sign in as a verified administrator to delete products.');
+    }
+
+    const idToken = await auth.currentUser.getIdToken();
+    const response = await fetch('/api/admin/products/delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${idToken}`,
+      },
+      cache: 'no-store',
+      body: JSON.stringify({ id }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'Failed to delete product on server.');
     }
 
     const current = productService.getAll(true).filter((p) => p.id !== id);
-    localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(current));
+    inMemoryProductsCache = current;
+    try {
+      localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(current));
+    } catch (storageErr) {
+      console.warn('Could not persist product deletion to localStorage:', storageErr);
+    }
     notifyListeners(current);
   },
 
@@ -272,7 +390,7 @@ export const productService = {
         );
       } else if (catLower === 'under ₹50k' || catLower === 'under 50k' || catLower.includes('50k')) {
         // Only products whose actual prices are below ₹50,000
-        result = result.filter((p) => p.price < 50000 && p.id && p.id.startsWith('aur-'));
+        result = result.filter((p) => p.price < 50000 && isValidProductId(p?.id));
       } else {
         result = result.filter((p) => p.category.toLowerCase().includes(catLower));
       }

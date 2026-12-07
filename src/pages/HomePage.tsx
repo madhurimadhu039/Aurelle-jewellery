@@ -58,6 +58,7 @@ export const HomePage: React.FC = () => {
   // Pay Due & Verified Record Modal State
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [appointmentModalOpen, setAppointmentModalOpen] = useState(false);
+  const [maskedStatusRecord, setMaskedStatusRecord] = useState<Partial<PayDueRecord> | undefined>(undefined);
   const [statusRecord, setStatusRecord] = useState<PayDueRecord | undefined>(undefined);
   const [statusQuery, setStatusQuery] = useState('');
   const [statusSearched, setStatusSearched] = useState(false);
@@ -198,37 +199,45 @@ export const HomePage: React.FC = () => {
     },
   ];
 
-  const handlePayDueSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const query = payDueQuery.trim();
-    setStatusQuery(query);
+  const runStatusLookup = (rawQuery: string) => {
+    const cleaned = rawQuery.trim();
+    setPayDueQuery(cleaned);
+    setStatusQuery(cleaned);
     setStatusSearched(true);
     setIsVerifiedRecordView(false);
-    const found = payDueService.findByQuery(query);
-    setStatusRecord(found);
+    setStatusRecord(undefined);
+    setMaskedStatusRecord(payDueService.findMaskedByQuery(cleaned));
+  };
+
+  const handlePayDueSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    runStatusLookup(payDueQuery);
     setStatusModalOpen(true);
   };
 
   const handleOpenVerifiedRecord = async () => {
-    if (isVerifying || !statusRecord) return;
+    const targetRef = statusQuery || maskedStatusRecord?.billNumber || '';
+    if (isVerifying || !targetRef) return;
     setIsVerifying(true);
     try {
       const result = await payDueService.verifyRecord(
-        statusQuery || statusRecord.billNumber, 
-        undefined, 
-        user, 
+        targetRef,
+        undefined,
+        user,
         isAdmin
       );
       if (result.success && result.record && result.verified) {
         setStatusRecord(result.record);
         setIsVerifiedRecordView(true);
       } else {
+        setStatusRecord(undefined);
         setStatusModalOpen(false);
-        navigate(`/pay-due?search=${encodeURIComponent(statusRecord.billNumber)}`);
+        navigate(`/pay-due?search=${encodeURIComponent(maskedStatusRecord?.billNumber || targetRef)}`);
       }
     } catch {
+      setStatusRecord(undefined);
       setStatusModalOpen(false);
-      navigate(`/pay-due?search=${encodeURIComponent(statusRecord.billNumber)}`);
+      navigate(`/pay-due?search=${encodeURIComponent(maskedStatusRecord?.billNumber || targetRef)}`);
     } finally {
       setIsVerifying(false);
     }
@@ -897,7 +906,7 @@ export const HomePage: React.FC = () => {
             </div>
 
             {/* Case 1: No matching record found */}
-            {!statusRecord ? (
+            {!maskedStatusRecord && !statusRecord ? (
               <div className="space-y-4 py-2">
                 <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-3 text-xs text-rose-200">
                   <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
@@ -916,11 +925,7 @@ export const HomePage: React.FC = () => {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    const q = payDueQuery.trim();
-                    setStatusQuery(q);
-                    setStatusSearched(true);
-                    setIsVerifiedRecordView(false);
-                    setStatusRecord(payDueService.findByQuery(q));
+                    runStatusLookup(payDueQuery);
                   }}
                   className="space-y-2 pt-2"
                 >
@@ -948,26 +953,14 @@ export const HomePage: React.FC = () => {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        setPayDueQuery('AUR-INV-2026-8941');
-                        setStatusQuery('AUR-INV-2026-8941');
-                        setStatusSearched(true);
-                        setIsVerifiedRecordView(false);
-                        setStatusRecord(payDueService.findByQuery('AUR-INV-2026-8941'));
-                      }}
+                      onClick={() => runStatusLookup('AUR-INV-2026-8941')}
                       className="px-3 py-1.5 rounded-lg bg-[#18140F] border border-[#2B2319] hover:border-[#D8B47A] text-[11px] text-[#D8B47A]"
                     >
                       AUR-INV-2026-8941 (Partially Paid)
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        setPayDueQuery('AUR-INV-2026-9023');
-                        setStatusQuery('AUR-INV-2026-9023');
-                        setStatusSearched(true);
-                        setIsVerifiedRecordView(false);
-                        setStatusRecord(payDueService.findByQuery('AUR-INV-2026-9023'));
-                      }}
+                      onClick={() => runStatusLookup('AUR-INV-2026-9023')}
                       className="px-3 py-1.5 rounded-lg bg-[#18140F] border border-[#2B2319] hover:border-[#D8B47A] text-[11px] text-gray-300"
                     >
                       AUR-INV-2026-9023 (Pending / Unverified)
@@ -975,32 +968,32 @@ export const HomePage: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ) : !isVerifiedRecordView ? (
-              /* Case 2: Matching record found — Standard Status View */
+            ) : !isVerifiedRecordView || !statusRecord ? (
+              /* Case 2: Matching record found — Masked Status View (until verification succeeds) */
               <div className="space-y-4">
                 {/* Status Badge & Bill ID */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-xl bg-[#18140F] border border-[#2B2319]">
                   <div>
                     <span className="text-[10px] text-gray-400 uppercase tracking-wider block">Invoice Reference</span>
-                    <span className="font-mono font-bold text-white text-sm">{statusRecord.billNumber}</span>
+                    <span className="font-mono font-bold text-white text-sm">{maskedStatusRecord?.billNumber}</span>
                   </div>
                   <div>
-                    {statusRecord.status === 'PAID' && (
+                    {maskedStatusRecord?.status === 'PAID' && (
                       <span className="px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#10B981]/20 text-[#34D399] border border-[#10B981]/40">
                         Fully Settled (Paid)
                       </span>
                     )}
-                    {statusRecord.status === 'PARTIALLY_PAID' && (
+                    {maskedStatusRecord?.status === 'PARTIALLY_PAID' && (
                       <span className="px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-[#F59E0B]/20 text-[#FBBF24] border border-[#F59E0B]/40">
                         Partially Paid
                       </span>
                     )}
-                    {statusRecord.status === 'PENDING' && (
+                    {maskedStatusRecord?.status === 'PENDING' && (
                       <span className="px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/40">
                         Pending Payment
                       </span>
                     )}
-                    {statusRecord.status === 'OVERDUE' && (
+                    {maskedStatusRecord?.status === 'OVERDUE' && (
                       <span className="px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider bg-red-600/20 text-red-400 border border-red-500/40">
                         Payment Overdue
                       </span>
@@ -1008,29 +1001,19 @@ export const HomePage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Customer and Order Summary */}
-                <div className="space-y-1 text-xs">
+                {/* Masked Customer Identity */}
+                <div className="space-y-2 text-xs">
                   <div className="text-gray-400">
-                    Customer: <strong className="text-white">{statusRecord.customerName}</strong> ({statusRecord.customerPhone})
+                    Customer: <strong className="text-white">{maskedStatusRecord?.customerName}</strong> ({maskedStatusRecord?.customerPhone})
                   </div>
-                  <div className="text-gray-400">
-                    Jewellery: <strong className="text-white">{statusRecord.orderSummary}</strong>
-                  </div>
-                </div>
-
-                {/* Amounts Breakdown */}
-                <div className="grid grid-cols-3 gap-2.5 py-2">
-                  <div className="p-3 rounded-xl bg-[#18140F] border border-[#241F18]">
-                    <span className="text-[10px] text-gray-400 block uppercase">Total Invoice</span>
-                    <span className="font-bold text-white text-xs sm:text-sm mt-0.5 block">{formatINR(statusRecord.totalAmount)}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[#18140F] border border-[#241F18]">
-                    <span className="text-[10px] text-gray-400 block uppercase">Paid to Date</span>
-                    <span className="font-bold text-[#34D399] text-xs sm:text-sm mt-0.5 block">{formatINR(statusRecord.amountPaid)}</span>
-                  </div>
-                  <div className="p-3 rounded-xl bg-[#18140F] border border-[#241F18]">
-                    <span className="text-[10px] text-gray-400 block uppercase">Balance Due</span>
-                    <span className="font-extrabold text-[#D8B47A] text-xs sm:text-sm mt-0.5 block">{formatINR(statusRecord.balanceDue)}</span>
+                  <div className="p-3.5 rounded-xl bg-[#18140F] border border-[#D8B47A]/25 text-xs text-gray-300 flex items-start gap-2.5">
+                    <ShieldCheck className="w-4 h-4 text-[#D8B47A] flex-shrink-0 mt-0.5" />
+                    <div>
+                      <span className="text-white font-semibold block">Protected Financial Summary</span>
+                      <span className="text-[11px] text-gray-400 mt-0.5 block">
+                        Invoice amounts, outstanding balance, and jewellery item details remain hidden until patron verification succeeds.
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -1062,7 +1045,7 @@ export const HomePage: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setStatusModalOpen(false);
-                      navigate(`/pay-due?search=${encodeURIComponent(statusRecord.billNumber)}`);
+                      navigate(`/pay-due?search=${encodeURIComponent(maskedStatusRecord?.billNumber || statusQuery)}`);
                     }}
                     className="flex-1 py-3 px-4 rounded-xl bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all"
                   >

@@ -1,5 +1,5 @@
 import { collection, doc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../lib/firebase';
+import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { Scheme, SchemeEnrollment, SchemePaymentReceipt, UserProfile } from '../types';
 import { MOCK_SCHEMES } from '../data/mockData';
 import { ledgerService } from './ledgerService';
@@ -287,19 +287,55 @@ export const schemeService = {
   /**
    * Enrols a customer in a scheme
    */
-  enroll(details: {
+  async enroll(details: {
     schemeId: string;
     monthlyAmount: number;
     customerName: string;
     customerEmail: string;
     customerPhone: string;
     customerUid?: string;
-  }): SchemeEnrollment {
+  }): Promise<SchemeEnrollment> {
     const schemes = schemeService.getSchemes();
     const scheme = schemes.find((s) => s.id === details.schemeId);
     if (!scheme) throw new Error('Scheme not found in catalog');
 
     const enrollments = schemeService.getAllRawEnrollments();
+
+    if (isFirebaseConfigured) {
+      const authUid = auth?.currentUser?.uid;
+      if (!auth?.currentUser || !authUid) {
+        throw new Error('Please sign in with an authenticated patron account before enrolling in a savings scheme.');
+      }
+
+      const idToken = await auth.currentUser.getIdToken();
+      const response = await fetch('/api/schemes/enroll', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`,
+        },
+        cache: 'no-store',
+        body: JSON.stringify({
+          schemeId: details.schemeId,
+          monthlyAmount: details.monthlyAmount,
+          customerName: details.customerName,
+          customerPhone: details.customerPhone,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.success || !data?.enrollment) {
+        throw new Error(
+          data?.error || 'Unable to save scheme enrollment to the Aurelle database. Please try again later.'
+        );
+      }
+
+      const createdEnrollment = data.enrollment as SchemeEnrollment;
+      const updatedEnrollments = [createdEnrollment, ...enrollments];
+      localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(updatedEnrollments));
+      return createdEnrollment;
+    }
+
     const today = new Date();
     const maturity = new Date();
     maturity.setMonth(maturity.getMonth() + scheme.durationMonths);
@@ -315,6 +351,7 @@ export const schemeService = {
       customerName: details.customerName,
       customerEmail: details.customerEmail,
       customerPhone: details.customerPhone,
+      customerId: details.customerUid,
       customerUid: details.customerUid,
       monthlyAmount: details.monthlyAmount,
       tenureMonths: scheme.durationMonths,
@@ -323,7 +360,7 @@ export const schemeService = {
       nextDueDate: new Date(today.getFullYear(), today.getMonth() + 1, 10).toISOString().split('T')[0],
       maturityDate: maturity.toISOString().split('T')[0],
       status: 'ACTIVE',
-      isSampleData: false, // Genuine customer record!
+      isSampleData: false,
       paymentsHistory: [
         {
           installmentNo: 1,
@@ -339,18 +376,12 @@ export const schemeService = {
       ],
     };
 
-    enrollments.unshift(newEnrollment);
-    localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(enrollments));
+    const updatedEnrollments = [newEnrollment, ...enrollments];
+    localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(updatedEnrollments));
 
-    if (isFirebaseConfigured && db) {
-      try {
-        setDoc(doc(db, 'scheme_enrollments', newEnrollment.id), newEnrollment).catch(() => {});
-      } catch {}
-    }
-
-    // Register installment remittance in customer ledger
+    // Register installment remittance in customer ledger (demo mode)
     try {
-      ledgerService.addEntry({
+      await ledgerService.addEntry({
         date: todayStr,
         refNumber: receiptNo,
         type: 'SCHEME_INSTALLMENT',
@@ -359,6 +390,8 @@ export const schemeService = {
         credit: details.monthlyAmount,
         customerName: details.customerName,
         customerPhone: details.customerPhone,
+        customerEmail: details.customerEmail?.trim().toLowerCase(),
+        customerId: details.customerUid,
       });
     } catch {}
 
@@ -415,12 +448,21 @@ export const schemeService = {
       throw new Error(`Duplicate transaction reference "${cleanedRef}". This reference has already been credited. Each installment requires a unique bank reference.`);
     }
 
-    // Attempt to invoke serverless backend verification endpoint
-    let serverVerification: any = null;
-    try {
+    if (isFirebaseConfigured) {
+      if (!auth?.currentUser) {
+        throw new Error(
+          'Authentication required: Please sign in before verifying a scheme installment.'
+        );
+      }
+
+      const idToken = await auth.currentUser.getIdToken();
       const response = await fetch('/api/verify-scheme-payment', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`,
+        },
+        cache: 'no-store',
         body: JSON.stringify({
           enrollmentId: target.id,
           schemeId: target.schemeId,
@@ -434,41 +476,46 @@ export const schemeService = {
           transactionRef: cleanedRef,
           testScenario: payload.testScenario,
           gatewaySignature: payload.gatewaySignature,
+          notes: payload.notes,
         }),
       });
 
-      if (response.ok) {
-        serverVerification = await response.json();
-      } else {
-        const errJson = await response.json().catch(() => ({}));
-        if (errJson.error) {
-          throw new Error(errJson.error);
-        }
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.success || data?.status !== 'SUCCESS' || !data?.enrollment || !data?.receipt) {
+        throw new Error(
+          data?.error || 'Installment verification failed on the server. Your folio was not modified.'
+        );
       }
-    } catch (apiErr: any) {
-      // If server error was thrown explicitly, rethrow
-      if (apiErr.message && !apiErr.message.includes('fetch')) {
-        throw apiErr;
-      }
-      console.warn('Backend API route offline or local fallback:', apiErr.message);
+
+      const serverEnrollment = data.enrollment as SchemeEnrollment;
+      const serverReceipt = data.receipt as SchemePaymentReceipt;
+      const updatedEnrollments = rawEnrollments.map((enr, idx) =>
+        idx === targetIndex ? serverEnrollment : enr
+      );
+      localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(updatedEnrollments));
+
+      return {
+        success: true,
+        status: 'SUCCESS',
+        message: data.message || `Installment #${serverReceipt.installmentNo} verified and recorded successfully!`,
+        enrollment: serverEnrollment,
+        receipt: serverReceipt,
+      };
     }
 
-    // Handle test scenarios if backend wasn't reached directly
-    if (!serverVerification) {
-      if (payload.testScenario === 'failure') {
-        throw new Error('Payment authorization declined by issuing bank (Declined code: BANK_ERR_05_INSUFFICIENT_FUNDS_OR_LIMIT).');
-      }
-      if (payload.testScenario === 'cancelled') {
-        throw new Error('Payment authorization cancelled by patron.');
-      }
+    // Demo / offline mode when Firebase is not configured
+    if (payload.testScenario === 'failure') {
+      throw new Error('Payment authorization declined by issuing bank (Declined code: BANK_ERR_05_INSUFFICIENT_FUNDS_OR_LIMIT).');
+    }
+    if (payload.testScenario === 'cancelled') {
+      throw new Error('Payment authorization cancelled by patron.');
     }
 
     const now = new Date();
     const todayStr = now.toISOString().split('T')[0];
-    const receiptNo = serverVerification?.receiptNumber || 
-      `AUR-SCH-REC-${now.getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
+    const receiptNo = `AUR-SCH-REC-${now.getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
 
-    const isPending = payload.testScenario === 'pending' || serverVerification?.status === 'PENDING';
+    const isPending = payload.testScenario === 'pending';
 
     const newReceipt: SchemePaymentReceipt = {
       installmentNo: nextInstallmentNo,
@@ -478,7 +525,7 @@ export const schemeService = {
       mode: payload.paymentMode,
       transactionRef: cleanedRef,
       status: isPending ? 'PENDING' : 'SUCCESS',
-      verifiedAt: serverVerification?.verifiedAt || `${now.toLocaleDateString('en-IN')} | Verified Settled`,
+      verifiedAt: `${now.toLocaleDateString('en-IN')} | Verified Settled`,
       verifiedBy: 'Aurelle Bullion Verification Desk',
       notes: payload.notes,
     };
@@ -497,35 +544,32 @@ export const schemeService = {
       };
     }
 
-    // SUCCESS settlement
-    target.installmentsPaid = nextInstallmentNo;
-    target.nextDueDate = schemeService.computeNextDueDate(target.nextDueDate);
-    target.paymentsHistory = [...(target.paymentsHistory || []), newReceipt];
+    // SUCCESS settlement (demo mode)
+    const updatedEnrollment: SchemeEnrollment = {
+      ...target,
+      installmentsPaid: nextInstallmentNo,
+      nextDueDate: schemeService.computeNextDueDate(target.nextDueDate),
+      paymentsHistory: [...(target.paymentsHistory || []), newReceipt],
+      status: nextInstallmentNo >= target.tenureMonths - 1 ? 'COMPLETED' : target.status,
+    };
 
-    if (target.installmentsPaid >= target.tenureMonths - 1) {
-      target.status = 'COMPLETED';
-    }
+    const updatedEnrollments = rawEnrollments.map((enr, idx) =>
+      idx === targetIndex ? updatedEnrollment : enr
+    );
+    localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(updatedEnrollments));
 
-    rawEnrollments[targetIndex] = target;
-    localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(rawEnrollments));
-
-    if (isFirebaseConfigured && db) {
-      try {
-        setDoc(doc(db, 'scheme_enrollments', target.id), target, { merge: true }).catch(() => {});
-      } catch {}
-    }
-
-    // Register installment remittance in customer ledger
     try {
-      ledgerService.addEntry({
+      await ledgerService.addEntry({
         date: todayStr,
         refNumber: receiptNo,
         type: 'SCHEME_INSTALLMENT',
-        description: `Installment #${nextInstallmentNo} for ${target.schemeName} (Folio #${target.id})`,
+        description: `Installment #${nextInstallmentNo} for ${updatedEnrollment.schemeName} (Folio #${updatedEnrollment.id})`,
         debit: 0,
-        credit: target.monthlyAmount,
-        customerName: target.customerName,
-        customerPhone: target.customerPhone,
+        credit: updatedEnrollment.monthlyAmount,
+        customerName: updatedEnrollment.customerName,
+        customerPhone: updatedEnrollment.customerPhone,
+        customerEmail: updatedEnrollment.customerEmail?.trim().toLowerCase(),
+        customerId: updatedEnrollment.customerId || updatedEnrollment.customerUid || undefined,
         notes: `Bank Ref: ${cleanedRef} (${payload.paymentMode})`,
       });
     } catch {}
@@ -534,7 +578,7 @@ export const schemeService = {
       success: true,
       status: 'SUCCESS',
       message: `Installment #${nextInstallmentNo} verified and recorded successfully!`,
-      enrollment: target,
+      enrollment: updatedEnrollment,
       receipt: newReceipt,
     };
   },

@@ -107,6 +107,7 @@ export interface SchemeEnrollment {
   customerName: string;
   customerEmail: string;
   customerPhone: string;
+  customerId?: string;
   customerUid?: string;
   monthlyAmount: number;
   tenureMonths: number;
@@ -145,6 +146,7 @@ export interface LedgerEntry {
   customerId?: string;
   customerName?: string;
   customerPhone?: string;
+  customerEmail?: string;
   date: string;
   refNumber: string;
   type: 'PURCHASE' | 'PAYMENT' | 'SCHEME_INSTALLMENT' | 'REFUND' | 'ADJUSTMENT';
@@ -207,6 +209,8 @@ export interface OrderItem {
 export interface Order {
   id: string;
   orderNumber: string;
+  customerId?: string;
+  customerEmail?: string;
   items: OrderItem[];
   subtotal: number;
   tax: number;

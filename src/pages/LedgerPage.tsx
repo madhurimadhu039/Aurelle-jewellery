@@ -1,18 +1,37 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { BookOpen, Download, Printer, Filter, Calendar, FileText, ArrowDownLeft, ArrowUpRight } from 'lucide-react';
 import { ledgerService } from '../services/ledgerService';
 import { useApp } from '../contexts/AppContext';
+import { LedgerEntry } from '../types';
 
 export const LedgerPage: React.FC = () => {
-  const { formatINR, user } = useApp();
+  const { formatINR, user, isAdmin } = useApp();
   const [filterType, setFilterType] = useState<string>('ALL');
 
-  const allEntries = ledgerService.getEntries();
-  const summary = ledgerService.calculateBalance();
+  const customerFilter = isAdmin ? undefined : (user?.email || user?.uid);
+  const [entries, setEntries] = useState<LedgerEntry[]>(() => ledgerService.getEntries(customerFilter));
+
+  useEffect(() => {
+    // Immediate local update when user or admin state changes
+    setEntries(ledgerService.getEntries(customerFilter));
+
+    // Secure Firestore ledger sync
+    if (isAdmin || (user && user.uid && user.uid !== 'patron-guest-demo')) {
+      ledgerService.fetchFromFirestore(customerFilter, isAdmin).then((remote) => {
+        if (remote && remote.length > 0) {
+          setEntries(remote);
+        }
+      }).catch((e) => {
+        console.warn('Could not sync ledger from Firestore:', e);
+      });
+    }
+  }, [user, isAdmin, customerFilter]);
+
+  const summary = ledgerService.calculateBalance(customerFilter);
 
   const filteredEntries = filterType === 'ALL'
-    ? allEntries
-    : allEntries.filter((e) => e.type === filterType);
+    ? entries
+    : entries.filter((e) => e.type === filterType);
 
   const handlePrint = () => {
     window.print();

@@ -8,10 +8,10 @@ service cloud.firestore {
     
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.role == 'admin' ||
-        request.auth.token.admin == true ||
+        request.auth.token.get('role', '') == 'admin' ||
+        request.auth.token.get('admin', false) == true ||
         (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true)
+         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
       );
     }
     
@@ -25,9 +25,9 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Public readable products & categories; Admin only write
+    // Public readable only when explicitly published; Admin full read/write
     match /products/{productId} {
-      allow read: if true;
+      allow read: if isAdmin() || (resource != null && resource.data.get('isPublished', false) == true);
       allow write: if isAdmin();
     }
     
@@ -69,10 +69,25 @@ service cloud.firestore {
     // Orders
     match /orders/{orderId} {
       allow read: if isAdmin() || (
-        isAuthenticated() && (
-          resource.data.customerId == request.auth.uid ||
-          resource.data.customerEmail == request.auth.token.email ||
-          resource.data.customer.email == request.auth.token.email
+        isAuthenticated() &&
+        resource != null && (
+          resource.data.get('customerId', '') == request.auth.uid ||
+          (
+            request.auth.token.get('email_verified', false) == true &&
+            request.auth.token.get('email', '') != '' &&
+            (
+              !('customerId' in resource.data) ||
+              resource.data.get('customerId', null) == null ||
+              resource.data.get('customerId', '') == ''
+            ) &&
+            (
+              resource.data.get('customerEmail', '') == request.auth.token.get('email', '') ||
+              (
+                resource.data.get('customer', null) is map &&
+                resource.data.customer.get('email', '') == request.auth.token.get('email', '')
+              )
+            )
+          )
         )
       );
       allow create: if false;
@@ -80,17 +95,29 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Customer ledger & Pay Dues: customer can read their own or verified invoice records; privileged operations restricted
+    // Customer ledger & Pay Dues: customer can read their own UID-bound records; privileged writes restricted to admins
     match /ledgers/{ledgerId} {
-      allow read: if isAuthenticated() && (request.auth.uid == resource.data.customerId || isAdmin());
-      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.customerId;
-      allow update, delete: if isAdmin();
+      allow read: if isAdmin() || (
+        isAuthenticated() &&
+        resource != null &&
+        resource.data.get('customerId', '') == request.auth.uid
+      );
+      allow create, update, delete: if isAdmin();
     }
 
     match /pay_dues/{dueId} {
-      allow read: if true;
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || (isAuthenticated() && request.auth.uid == resource.data.customerId);
+      allow read: if isAdmin() || (
+        isAuthenticated() &&
+        resource != null && (
+          resource.data.get('customerId', '') == request.auth.uid ||
+          (
+            request.auth.token.get('email_verified', false) == true &&
+            request.auth.token.get('email', '') != '' &&
+            resource.data.get('customerEmail', '') == request.auth.token.get('email', '')
+          )
+        )
+      );
+      allow create, update, delete: if isAdmin();
     }
 
     // Schemes & enrollments
@@ -100,15 +127,26 @@ service cloud.firestore {
     }
 
     match /scheme_enrollments/{enrollmentId} {
-      allow read: if isAuthenticated() && (request.auth.uid == resource.data.customerId || isAdmin());
-      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.customerId;
+      allow read: if isAdmin() || (
+        isAuthenticated() &&
+        resource != null &&
+        resource.data.get('customerId', '') == request.auth.uid
+      );
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.auth.uid == request.resource.data.get('customerId', '')
+      );
       allow update: if isAdmin();
     }
 
     // Existing Jewellery verification submissions
     match /existing_jewellery/{submissionId} {
-      allow read: if isAuthenticated() && (request.auth.uid == resource.data.customerId || isAdmin());
-      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.customerId;
+      allow read: if isAdmin() || (
+        isAuthenticated() &&
+        resource != null &&
+        resource.data.get('customerId', '') == request.auth.uid
+      );
+      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.get('customerId', '');
       allow update, delete: if isAdmin();
     }
   }

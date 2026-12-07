@@ -32,9 +32,10 @@ export const AccountPage: React.FC = () => {
   const { user, isAdmin, loginCustomer, registerCustomer, logout, updateUser, formatINR, showToast } = useApp();
 
   // Auth form states for unauthenticated visitors
-  const [authTab, setAuthTab] = useState<'signin' | 'register'>('signin');
+  const [authTab, setAuthTab] = useState<'signin' | 'register' | 'forgot'>('signin');
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [forgotEmail, setForgotEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loadingAuth, setLoadingAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -76,8 +77,15 @@ export const AccountPage: React.FC = () => {
       // Load orders for this customer
       const customerOrders = orderService.getAll(user.email);
       setOrders(customerOrders);
+
+      // Secure customer-specific Firestore sync
+      orderService.fetchFromFirestore(user.email, isAdmin).then((remote) => {
+        setOrders(remote);
+      }).catch((e) => {
+        console.warn('Could not sync customer orders from Firestore:', e);
+      });
     }
-  }, [user]);
+  }, [user, isAdmin]);
 
   // Handle Customer Sign In
   const handleSignIn = async (e: React.FormEvent) => {
@@ -88,7 +96,7 @@ export const AccountPage: React.FC = () => {
       await loginCustomer(loginEmail.trim(), loginPassword);
       setLoginPassword('');
     } catch (err: any) {
-      setAuthError(err.message || 'Authentication failed. Please verify credentials.');
+      setAuthError(authService.formatAuthError(err));
     } finally {
       setLoadingAuth(false);
     }
@@ -113,7 +121,29 @@ export const AccountPage: React.FC = () => {
       setRegPassword('');
       setRegConfirmPassword('');
     } catch (err: any) {
-      setAuthError(err.message || 'Registration failed.');
+      setAuthError(authService.formatAuthError(err));
+    } finally {
+      setLoadingAuth(false);
+    }
+  };
+
+  // Handle Password Reset Request
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmail = forgotEmail.trim() || loginEmail.trim();
+    if (!targetEmail) {
+      setAuthError('Please enter your registered patron email address');
+      return;
+    }
+
+    setLoadingAuth(true);
+    setAuthError(null);
+    setAuthSuccess(null);
+    try {
+      const msg = await authService.sendPasswordReset(targetEmail);
+      setAuthSuccess(msg);
+    } catch (err: any) {
+      setAuthError(authService.formatAuthError(err));
     } finally {
       setLoadingAuth(false);
     }
@@ -259,6 +289,18 @@ export const AccountPage: React.FC = () => {
 
                 <div className="flex justify-between items-center text-[11px] pt-1">
                   <span className="text-gray-400">Encrypted Firebase Auth</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthTab('forgot');
+                      setAuthError(null);
+                      setAuthSuccess(null);
+                      setForgotEmail(loginEmail);
+                    }}
+                    className="text-[#D8B47A] hover:underline font-medium"
+                  >
+                    Forgot Password?
+                  </button>
                 </div>
 
                 <button
@@ -355,6 +397,55 @@ export const AccountPage: React.FC = () => {
                 >
                   {loadingAuth ? 'Creating Patron Account...' : 'Register Patron Profile'}
                 </button>
+              </form>
+            )}
+
+            {/* Tab 3: Forgot Password */}
+            {authTab === 'forgot' && (
+              <form onSubmit={handleResetPassword} className="space-y-4 text-xs">
+                <div className="text-center pb-1">
+                  <div className="w-10 h-10 rounded-full bg-[#18140F] border border-[#D8B47A]/30 flex items-center justify-center mx-auto mb-2 text-[#D8B47A]">
+                    <KeyRound className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-sm font-semibold text-white">Reset Patron Password</h3>
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    Enter your registered email address and we will dispatch secure password recovery instructions.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="text-gray-300 block mb-1 font-medium">Registered Email Address</label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="patron@example.com"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    className="w-full bg-[#18140F] border border-[#2B2319] focus:border-[#D8B47A] rounded-xl px-3.5 py-2.5 text-white focus:outline-none"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loadingAuth}
+                  className="w-full py-3 rounded-xl bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] font-bold uppercase tracking-wider text-xs transition-colors shadow-lg disabled:opacity-50 mt-2"
+                >
+                  {loadingAuth ? 'Sending Instructions...' : 'Send Password Reset Email'}
+                </button>
+
+                <div className="text-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthTab('signin');
+                      setAuthError(null);
+                      setAuthSuccess(null);
+                    }}
+                    className="text-[#D8B47A] hover:underline font-medium text-[11px] inline-flex items-center gap-1"
+                  >
+                    ← Back to Sign In
+                  </button>
+                </div>
               </form>
             )}
             </div>

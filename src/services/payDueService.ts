@@ -3,9 +3,12 @@ import {
   doc, 
   getDocs, 
   getDoc, 
-  setDoc, 
+  setDoc,
+  query,
+  where,
 } from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../lib/firebase';
+import { auth, db, isFirebaseConfigured } from '../lib/firebase';
+import { authService } from './authService';
 import { PayDueRecord, UserProfile } from '../types';
 import { MOCK_PAY_DUES } from '../data/mockData';
 import { ledgerService } from './ledgerService';
@@ -24,6 +27,19 @@ function maskPhone(phone: string): string {
   return `******${digits.slice(-4)}`;
 }
 
+export function maskPayDueRecord(record: PayDueRecord): Partial<PayDueRecord> {
+  return {
+    id: record.id,
+    billNumber: record.billNumber,
+    status: record.status,
+    customerName: maskName(record.customerName),
+    customerPhone: maskPhone(record.customerPhone),
+    customerEmail: record.customerEmail
+      ? record.customerEmail.replace(/(.{1,2})(.*)(@.*)/, '$1***$3')
+      : '',
+  };
+}
+
 export interface VerificationResult {
   success: boolean;
   verified: boolean;
@@ -35,17 +51,27 @@ export interface VerificationResult {
 }
 
 export const payDueService = {
-  getAll(): PayDueRecord[] {
+  getAll(filterCustomerEmail?: string): PayDueRecord[] {
     const data = localStorage.getItem(PAY_DUES_KEY);
+    let records: PayDueRecord[] = [];
     if (data) {
       try {
-        return JSON.parse(data);
+        records = JSON.parse(data);
       } catch (e) {
         console.error('Error reading pay dues', e);
+        records = MOCK_PAY_DUES;
       }
+    } else {
+      records = MOCK_PAY_DUES;
+      localStorage.setItem(PAY_DUES_KEY, JSON.stringify(MOCK_PAY_DUES));
     }
-    localStorage.setItem(PAY_DUES_KEY, JSON.stringify(MOCK_PAY_DUES));
-    return MOCK_PAY_DUES;
+
+    if (filterCustomerEmail) {
+      const emailLower = filterCustomerEmail.trim().toLowerCase();
+      return records.filter((r) => r.customerEmail?.trim().toLowerCase() === emailLower);
+    }
+
+    return records;
   },
 
   findByQuery(query: string): PayDueRecord | undefined {
@@ -70,24 +96,59 @@ export const payDueService = {
     });
   },
 
+  findMaskedByQuery(query: string): Partial<PayDueRecord> | undefined {
+    const found = payDueService.findByQuery(query);
+    return found ? maskPayDueRecord(found) : undefined;
+  },
+
   /**
-   * Sync from Firestore
+   * Sync from Firestore.
+   * Administrators fetch all pay due records.
+   * Customers only fetch their own records matching their verified email address.
    */
-  async fetchFromFirestore(): Promise<PayDueRecord[]> {
+  async fetchFromFirestore(filterCustomerEmail?: string, isAdmin = false): Promise<PayDueRecord[]> {
     if (isFirebaseConfigured && db) {
       try {
-        const snap = await getDocs(collection(db, 'pay_dues'));
-        if (!snap.empty) {
+        const isAdminUser = isAdmin || (await authService.checkIsAdmin(auth?.currentUser));
+
+        let snap;
+        if (isAdminUser) {
+          // Administrators retain full access to all pay dues records
+          snap = await getDocs(collection(db, 'pay_dues'));
+        } else {
+          // Customers only retrieve their own outstanding dues matching their email
+          const targetEmail = (filterCustomerEmail || auth?.currentUser?.email)?.trim().toLowerCase();
+          if (!targetEmail) {
+            return [];
+          }
+          const q = query(
+            collection(db, 'pay_dues'),
+            where('customerEmail', '==', targetEmail)
+          );
+          snap = await getDocs(q);
+        }
+
+        if (snap) {
           const remoteDues: PayDueRecord[] = [];
           snap.forEach((d) => remoteDues.push({ id: d.id, ...(d.data() as any) }));
-          localStorage.setItem(PAY_DUES_KEY, JSON.stringify(remoteDues));
+
+          if (isAdminUser) {
+            localStorage.setItem(PAY_DUES_KEY, JSON.stringify(remoteDues));
+          } else {
+            const localDues = payDueService.getAll();
+            const emailLower = (filterCustomerEmail || auth?.currentUser?.email)?.trim().toLowerCase();
+            const otherDues = localDues.filter(
+              (r) => r.customerEmail?.trim().toLowerCase() !== emailLower
+            );
+            localStorage.setItem(PAY_DUES_KEY, JSON.stringify([...remoteDues, ...otherDues]));
+          }
           return remoteDues;
         }
       } catch (e) {
         console.warn('Could not read pay_dues from Firestore:', e);
       }
     }
-    return payDueService.getAll();
+    return payDueService.getAll(isAdmin ? undefined : filterCustomerEmail);
   },
 
   /**
@@ -111,7 +172,37 @@ export const payDueService = {
       };
     }
 
-    const found = payDueService.findByQuery(searchRef);
+    let found = payDueService.findByQuery(searchRef);
+
+    // If not found locally, attempt secure targeted lookup in Firestore
+    if (!found && isFirebaseConfigured && db) {
+      try {
+        const isAdminUser = isAdmin || (await authService.checkIsAdmin(auth?.currentUser));
+        const cleaned = searchRef.trim();
+
+        if (isAdminUser) {
+          const qBill = query(collection(db, 'pay_dues'), where('billNumber', '==', cleaned));
+          const snapBill = await getDocs(qBill);
+          if (!snapBill.empty) {
+            found = { id: snapBill.docs[0].id, ...(snapBill.docs[0].data() as any) };
+          }
+        } else if (currentUser?.email || auth?.currentUser?.email) {
+          const targetEmail = (currentUser?.email || auth?.currentUser?.email)?.trim().toLowerCase();
+          const qCust = query(collection(db, 'pay_dues'), where('customerEmail', '==', targetEmail));
+          const snapCust = await getDocs(qCust);
+          if (!snapCust.empty) {
+            const list: PayDueRecord[] = [];
+            snapCust.forEach((d) => list.push({ id: d.id, ...(d.data() as any) }));
+            found = list.find((r) => {
+              const bill = r.billNumber.toLowerCase();
+              return bill === cleaned.toLowerCase() || bill.includes(cleaned.toLowerCase()) || r.id === cleaned;
+            });
+          }
+        }
+      } catch (e) {
+        console.warn('Firestore targeted pay_due query note:', e);
+      }
+    }
 
     if (!found) {
       return {
@@ -173,6 +264,7 @@ export const payDueService = {
           success: false,
           verified: false,
           requiresContact: true,
+          maskedRecord: maskPayDueRecord(found),
           error: 'The mobile number or email entered does not match our records for this invoice. Please re-enter the registered contact details.',
         };
       }
@@ -190,19 +282,11 @@ export const payDueService = {
     }
 
     // Otherwise, invoice was found by bill number but needs contact verification to reveal full private data
-    const masked: Partial<PayDueRecord> = {
-      ...found,
-      customerName: maskName(found.customerName),
-      customerPhone: maskPhone(found.customerPhone),
-      customerEmail: found.customerEmail.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
-    };
-
     return {
       success: true,
       verified: false,
       requiresContact: true,
-      maskedRecord: masked,
-      record: found,
+      maskedRecord: maskPayDueRecord(found),
       message: 'Invoice identified. Please confirm registered mobile or email to unlock full payment details.',
     };
   },
@@ -219,6 +303,48 @@ export const payDueService = {
   ): Promise<PayDueRecord> {
     const records = payDueService.getAll();
     const target = records.find((r) => r.id === recordId);
+
+    if (isFirebaseConfigured) {
+      if (!auth?.currentUser) {
+        throw new Error(
+          'Authentication required: Please sign in before submitting a Pay Due settlement.'
+        );
+      }
+      if (target && (amount <= 0 || amount > target.balanceDue)) {
+        throw new Error(`Invalid amount. Amount must be between ₹1 and ₹${target.balanceDue}`);
+      }
+
+      const idToken = await auth.currentUser.getIdToken();
+      const response = await fetch('/api/pay-dues/record-payment', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${idToken}`,
+        },
+        cache: 'no-store',
+        body: JSON.stringify({
+          recordId,
+          amount,
+          paymentMode,
+          notes,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data?.success || !data?.record) {
+        throw new Error(
+          data?.error || 'Payment could not be recorded on the server. Please try again later.'
+        );
+      }
+
+      const serverRecord: PayDueRecord = data.record as PayDueRecord;
+      const updatedRecords = target
+        ? records.map((r) => (r.id === serverRecord.id ? serverRecord : r))
+        : [serverRecord, ...records];
+      localStorage.setItem(PAY_DUES_KEY, JSON.stringify(updatedRecords));
+      return serverRecord;
+    }
+
     if (!target) throw new Error('Invoice record not found');
 
     if (amount <= 0 || amount > target.balanceDue) {
@@ -242,39 +368,37 @@ export const payDueService = {
       receiptNumber: receiptNum,
     };
 
-    target.amountPaid = newAmountPaid;
-    target.balanceDue = newBalance;
-    target.status = newStatus;
-    target.paymentsHistory = [newPaymentReceipt, ...target.paymentsHistory];
+    const updatedRecord: PayDueRecord = {
+      ...target,
+      amountPaid: newAmountPaid,
+      balanceDue: newBalance,
+      status: newStatus,
+      paymentsHistory: [newPaymentReceipt, ...(target.paymentsHistory || [])],
+    };
 
-    if (isFirebaseConfigured && db) {
-      try {
-        await setDoc(doc(db, 'pay_dues', target.id), target, { merge: true });
-      } catch (e) {
-        console.warn('Could not sync payment to Firestore:', e);
-      }
-    }
+    const updatedRecords = records.map((r) => (r.id === target.id ? updatedRecord : r));
+    localStorage.setItem(PAY_DUES_KEY, JSON.stringify(updatedRecords));
 
-    localStorage.setItem(PAY_DUES_KEY, JSON.stringify(records));
-
-    // Reconcile into Customer Ledger automatically
+    // Reconcile into Customer Ledger automatically (demo mode)
     try {
-      ledgerService.addEntry({
+      await ledgerService.addEntry({
         date: todayStr,
         refNumber: receiptNum,
         type: 'PAYMENT',
-        description: `Payment against Invoice ${target.billNumber} (${paymentMode})`,
+        description: `Payment against Invoice ${updatedRecord.billNumber} (${paymentMode})`,
         debit: 0,
         credit: amount,
-        customerName: target.customerName,
-        customerPhone: target.customerPhone,
+        customerName: updatedRecord.customerName,
+        customerPhone: updatedRecord.customerPhone,
+        customerEmail: updatedRecord.customerEmail?.trim().toLowerCase(),
+        customerId: undefined,
         notes: notes || `Settled via ${paymentMode}`,
       });
     } catch (ledgerErr) {
       console.warn('Auto-ledger reconciliation note:', ledgerErr);
     }
 
-    return target;
+    return updatedRecord;
   },
 
   /**
@@ -284,6 +408,7 @@ export const payDueService = {
     const records = payDueService.getAll();
     const created: PayDueRecord = {
       ...newRecord,
+      customerEmail: newRecord.customerEmail?.trim().toLowerCase(),
       id: 'pd-' + Date.now(),
       paymentsHistory: [],
     };
@@ -301,7 +426,7 @@ export const payDueService = {
 
     // Also register invoice debit in Ledger
     try {
-      ledgerService.addEntry({
+      await ledgerService.addEntry({
         date: new Date().toISOString().split('T')[0],
         refNumber: created.billNumber,
         type: 'PURCHASE',
@@ -310,6 +435,8 @@ export const payDueService = {
         credit: 0,
         customerName: created.customerName,
         customerPhone: created.customerPhone,
+        customerEmail: created.customerEmail?.trim().toLowerCase(),
+        customerId: undefined,
         notes: `Due Date: ${created.dueDate}`,
       });
     } catch {}
