@@ -123,6 +123,8 @@ export interface SchemeEnrollment {
 export interface PayDueRecord {
   id: string;
   billNumber: string;
+  customerId?: string;
+  customerUid?: string;
   customerName: string;
   customerPhone: string;
   customerEmail: string;

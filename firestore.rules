@@ -109,10 +109,45 @@ service cloud.firestore {
       allow read: if isAdmin() || (
         isAuthenticated() &&
         resource != null && (
-          resource.data.get('customerId', '') == request.auth.uid ||
+          (
+            (
+              (
+                ('customerId' in resource.data) &&
+                resource.data.get('customerId', null) != null &&
+                resource.data.get('customerId', '') != ''
+              ) ||
+              (
+                ('customerUid' in resource.data) &&
+                resource.data.get('customerUid', null) != null &&
+                resource.data.get('customerUid', '') != ''
+              )
+            ) &&
+            (
+              !('customerId' in resource.data) ||
+              resource.data.get('customerId', null) == null ||
+              resource.data.get('customerId', '') == '' ||
+              resource.data.get('customerId', '') == request.auth.uid
+            ) &&
+            (
+              !('customerUid' in resource.data) ||
+              resource.data.get('customerUid', null) == null ||
+              resource.data.get('customerUid', '') == '' ||
+              resource.data.get('customerUid', '') == request.auth.uid
+            )
+          ) ||
           (
             request.auth.token.get('email_verified', false) == true &&
             request.auth.token.get('email', '') != '' &&
+            (
+              !('customerId' in resource.data) ||
+              resource.data.get('customerId', null) == null ||
+              resource.data.get('customerId', '') == ''
+            ) &&
+            (
+              !('customerUid' in resource.data) ||
+              resource.data.get('customerUid', null) == null ||
+              resource.data.get('customerUid', '') == ''
+            ) &&
             resource.data.get('customerEmail', '') == request.auth.token.get('email', '')
           )
         )

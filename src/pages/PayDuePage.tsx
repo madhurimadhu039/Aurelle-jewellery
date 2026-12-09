@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { 
   Search, 
   CreditCard, 
@@ -19,6 +19,7 @@ import confetti from 'canvas-confetti';
 import { payDueService } from '../services/payDueService';
 import { PayDueRecord } from '../types';
 import { useApp } from '../contexts/AppContext';
+import { isFirebaseConfigured } from '../lib/firebase';
 
 export const PayDuePage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -30,6 +31,7 @@ export const PayDuePage: React.FC = () => {
   const [record, setRecord] = useState<PayDueRecord | undefined>(undefined);
   const [maskedRecord, setMaskedRecord] = useState<Partial<PayDueRecord> | undefined>(undefined);
   const [requiresContact, setRequiresContact] = useState(false);
+  const [requiresAuth, setRequiresAuth] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [verificationSuccess, setVerificationSuccess] = useState<string | null>(null);
@@ -70,11 +72,16 @@ export const PayDuePage: React.FC = () => {
   const handleVerifyRecord = async (searchVal: string, contactVal?: string) => {
     const trimmed = (searchVal || '').trim();
     if (!trimmed) {
-      setVerificationError('Please enter a valid Invoice ID (e.g. AUR-INV-2026-8941) or registered mobile number.');
+      setVerificationError(
+        isFirebaseConfigured
+          ? 'Please enter your exact Invoice / Bill ID (e.g. AUR-INV-2026-8941).'
+          : 'Please enter a valid Invoice ID (e.g. AUR-INV-2026-8941) or registered mobile number.'
+      );
       setVerificationSuccess(null);
       setRecord(undefined);
       setMaskedRecord(undefined);
       setRequiresContact(false);
+      setRequiresAuth(false);
       setContactCheck('');
       return;
     }
@@ -85,6 +92,7 @@ export const PayDuePage: React.FC = () => {
     setRecord(undefined);
     setMaskedRecord(undefined);
     setRequiresContact(false);
+    setRequiresAuth(false);
     if (contactVal === undefined) {
       setContactCheck('');
     }
@@ -97,11 +105,12 @@ export const PayDuePage: React.FC = () => {
         setRecord(result.record);
         setMaskedRecord(undefined);
         setRequiresContact(false);
+        setRequiresAuth(false);
         setContactCheck('');
         setPayAmount(result.record.balanceDue);
         setVerificationSuccess(`Record successfully verified with Aurelle Guild Registry for ${result.record.billNumber}`);
         showToast(`Record verified: ${result.record.billNumber}`, 'success');
-      } else if (result.requiresContact) {
+      } else if (!isFirebaseConfigured && result.requiresContact) {
         setMaskedRecord(result.maskedRecord);
         setRecord(undefined);
         setRequiresContact(true);
@@ -110,11 +119,13 @@ export const PayDuePage: React.FC = () => {
         setRecord(undefined);
         setMaskedRecord(undefined);
         setRequiresContact(false);
+        setRequiresAuth(Boolean(result.requiresAuth));
         setVerificationError(result.error || `No verified invoice found matching "${trimmed}". Please check the reference on your bill.`);
       }
     } catch (e: any) {
       setRecord(undefined);
       setMaskedRecord(undefined);
+      setRequiresAuth(false);
       setVerificationError(e.message || 'Verification service error. Please try again.');
     } finally {
       setIsVerifying(false);
@@ -199,7 +210,11 @@ export const PayDuePage: React.FC = () => {
               <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
-                placeholder="Enter Invoice / Bill No (e.g. AUR-INV-2026-8941) or Registered Mobile"
+                placeholder={
+                  isFirebaseConfigured
+                    ? 'Enter Exact Invoice / Bill No (e.g. AUR-INV-2026-8941)'
+                    : 'Enter Invoice / Bill No (e.g. AUR-INV-2026-8941) or Registered Mobile'
+                }
                 value={query}
                 disabled={isVerifying}
                 onChange={(e) => {
@@ -239,35 +254,37 @@ export const PayDuePage: React.FC = () => {
             </button>
           </form>
 
-          {/* Quick Demo Pill buttons */}
-          <div className="mt-3 flex items-center gap-2 text-xs text-gray-400 flex-wrap">
-            <span>Quick sample bills:</span>
-            <button
-              type="button"
-              disabled={isVerifying}
-              onClick={() => {
-                setQuery('AUR-INV-2026-8941');
-                setContactCheck('9876543210');
-                handleVerifyRecord('AUR-INV-2026-8941', '9876543210');
-              }}
-              className="text-[#D8B47A] hover:underline disabled:opacity-50 font-mono text-[11px]"
-            >
-              AUR-INV-2026-8941 (Partially Paid)
-            </button>
-            <span>•</span>
-            <button
-              type="button"
-              disabled={isVerifying}
-              onClick={() => {
-                setQuery('AUR-INV-2026-9023');
-                setContactCheck('9123456789');
-                handleVerifyRecord('AUR-INV-2026-9023', '9123456789');
-              }}
-              className="text-[#D8B47A] hover:underline disabled:opacity-50 font-mono text-[11px]"
-            >
-              AUR-INV-2026-9023 (Pending)
-            </button>
-          </div>
+          {/* Quick Demo Pill buttons (offline demo mode only) */}
+          {!isFirebaseConfigured && (
+            <div className="mt-3 flex items-center gap-2 text-xs text-gray-400 flex-wrap">
+              <span>Quick sample bills:</span>
+              <button
+                type="button"
+                disabled={isVerifying}
+                onClick={() => {
+                  setQuery('AUR-INV-2026-8941');
+                  setContactCheck('9876543210');
+                  handleVerifyRecord('AUR-INV-2026-8941', '9876543210');
+                }}
+                className="text-[#D8B47A] hover:underline disabled:opacity-50 font-mono text-[11px]"
+              >
+                AUR-INV-2026-8941 (Partially Paid)
+              </button>
+              <span>•</span>
+              <button
+                type="button"
+                disabled={isVerifying}
+                onClick={() => {
+                  setQuery('AUR-INV-2026-9023');
+                  setContactCheck('9123456789');
+                  handleVerifyRecord('AUR-INV-2026-9023', '9123456789');
+                }}
+                className="text-[#D8B47A] hover:underline disabled:opacity-50 font-mono text-[11px]"
+              >
+                AUR-INV-2026-9023 (Pending)
+              </button>
+            </div>
+          )}
 
           {/* Verification Feedback Alerts */}
           {verificationSuccess && (
@@ -281,17 +298,27 @@ export const PayDuePage: React.FC = () => {
           )}
 
           {verificationError && (
-            <div className="mt-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2.5">
-              <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0" />
-              <div>
-                <strong className="block font-semibold">Verification Notice</strong>
-                <span>{verificationError}</span>
+            <div className="mt-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0" />
+                <div>
+                  <strong className="block font-semibold">Verification Notice</strong>
+                  <span>{verificationError}</span>
+                </div>
               </div>
+              {requiresAuth && (
+                <Link
+                  to="/account"
+                  className="px-4 py-2 rounded-lg bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-[11px] font-bold uppercase tracking-wider whitespace-nowrap text-center"
+                >
+                  Sign In
+                </Link>
+              )}
             </div>
           )}
 
-          {/* Secondary Challenge for unauthenticated inquiries */}
-          {requiresContact && maskedRecord && (
+          {/* Secondary Challenge for offline demo inquiries only */}
+          {!isFirebaseConfigured && requiresContact && maskedRecord && (
             <div className="mt-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 space-y-3">
               <div className="flex items-start gap-2.5">
                 <Lock className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />

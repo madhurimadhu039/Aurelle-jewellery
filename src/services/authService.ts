@@ -10,8 +10,25 @@ import {
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { UserProfile } from '../types';
+import { LAST_AUTH_UID_STORAGE_KEY, PAY_DUES_STORAGE_KEY } from './payDueVerification';
 
 const AUTH_USER_KEY = 'aurelle_auth_user_cache';
+
+function syncPayDueCacheForUid(nextUid: string | null): void {
+  try {
+    if (!nextUid) {
+      localStorage.removeItem(PAY_DUES_STORAGE_KEY);
+      localStorage.removeItem(LAST_AUTH_UID_STORAGE_KEY);
+      return;
+    }
+
+    const previousUid = localStorage.getItem(LAST_AUTH_UID_STORAGE_KEY);
+    if (previousUid && previousUid !== nextUid) {
+      localStorage.removeItem(PAY_DUES_STORAGE_KEY);
+    }
+    localStorage.setItem(LAST_AUTH_UID_STORAGE_KEY, nextUid);
+  } catch {}
+}
 
 /**
  * Format raw Firebase Authentication errors into clear, patron-friendly messages
@@ -134,6 +151,7 @@ export const authService = {
         }
       }
 
+      syncPayDueCacheForUid(cred.user.uid);
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(profile));
       return profile;
     }
@@ -180,6 +198,7 @@ export const authService = {
       const isAdmin = await authService.checkIsAdmin(cred.user);
       profile.role = isAdmin ? 'admin' : 'customer';
 
+      syncPayDueCacheForUid(cred.user.uid);
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(profile));
       return profile;
     }
@@ -224,6 +243,7 @@ export const authService = {
       role: 'admin',
     };
 
+    syncPayDueCacheForUid(cred.user.uid);
     localStorage.setItem(AUTH_USER_KEY, JSON.stringify(adminProfile));
     return adminProfile;
   },
@@ -279,6 +299,7 @@ export const authService = {
    */
   async logout(): Promise<void> {
     localStorage.removeItem(AUTH_USER_KEY);
+    syncPayDueCacheForUid(null);
 
     if (auth) {
       try {
@@ -296,9 +317,13 @@ export const authService = {
     if (isFirebaseConfigured && auth) {
       return onAuthStateChanged(auth, async (fbUser) => {
         if (!fbUser) {
+          syncPayDueCacheForUid(null);
+          localStorage.removeItem(AUTH_USER_KEY);
           callback(null, false);
           return;
         }
+
+        syncPayDueCacheForUid(fbUser.uid);
 
         const isAdmin = await authService.checkIsAdmin(fbUser);
         let profile: UserProfile = {
