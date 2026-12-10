@@ -187,6 +187,7 @@ export const Navbar: React.FC = () => {
                       {isRegisteredUser && (
                         <>
                           <Link to="/account" className="block px-4 py-2 hover:bg-[#1A1611] text-white font-medium">My Patron Dashboard</Link>
+                          <Link to="/account?tab=orders" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">My Orders</Link>
                           <Link to="/passport" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Heirloom Passport™</Link>
                           <Link to="/schemes" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Jewellery Schemes</Link>
                           <Link to="/pay-due" className="block px-4 py-2 hover:bg-[#1A1611] text-gray-300 hover:text-white">Pay Due Invoices</Link>

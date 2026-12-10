@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { 
   User, 
   MapPin, 
@@ -49,8 +49,26 @@ export const AccountPage: React.FC = () => {
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
 
   // Account views when signed in
-  const [activeAccountTab, setActiveAccountTab] = useState<'overview' | 'orders' | 'profile'>('overview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const [activeAccountTab, setActiveAccountTab] = useState<'overview' | 'orders' | 'profile'>(
+    initialTab === 'orders' || initialTab === 'profile' ? initialTab : 'overview'
+  );
   const [orders, setOrders] = useState<Order[]>([]);
+
+  useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'orders' || tabParam === 'profile') {
+      setActiveAccountTab(tabParam);
+    } else if (tabParam === 'overview' || tabParam === null) {
+      setActiveAccountTab('overview');
+    }
+  }, [searchParams]);
+
+  const handleAccountTabChange = (tab: 'overview' | 'orders' | 'profile') => {
+    setActiveAccountTab(tab);
+    setSearchParams(tab === 'overview' ? {} : { tab }, { replace: true });
+  };
 
   // Profile edit fields
   const [editingProfile, setEditingProfile] = useState(false);
@@ -500,7 +518,7 @@ export const AccountPage: React.FC = () => {
             <div className="flex items-center gap-2 border-b border-[#241F18] mb-8 overflow-x-auto no-scrollbar">
               <button
                 type="button"
-                onClick={() => setActiveAccountTab('overview')}
+                onClick={() => handleAccountTabChange('overview')}
                 className={`py-3 px-4 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors whitespace-nowrap ${
                   activeAccountTab === 'overview'
                     ? 'border-[#D8B47A] text-[#D8B47A]'
@@ -511,7 +529,7 @@ export const AccountPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveAccountTab('orders')}
+                onClick={() => handleAccountTabChange('orders')}
                 className={`py-3 px-4 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                   activeAccountTab === 'orders'
                     ? 'border-[#D8B47A] text-[#D8B47A]'
@@ -523,7 +541,7 @@ export const AccountPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveAccountTab('profile')}
+                onClick={() => handleAccountTabChange('profile')}
                 className={`py-3 px-4 text-xs font-bold uppercase tracking-wider border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap ${
                   activeAccountTab === 'profile'
                     ? 'border-[#D8B47A] text-[#D8B47A]'
