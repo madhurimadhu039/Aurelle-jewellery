@@ -22,6 +22,7 @@ import { useApp } from '../contexts/AppContext';
 import { productService } from '../services/productService';
 import { payDueService } from '../services/payDueService';
 import { Product, PayDueRecord } from '../types';
+import { isFirebaseConfigured } from '../lib/firebase';
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
@@ -61,6 +62,8 @@ export const HomePage: React.FC = () => {
   const [maskedStatusRecord, setMaskedStatusRecord] = useState<Partial<PayDueRecord> | undefined>(undefined);
   const [statusRecord, setStatusRecord] = useState<PayDueRecord | undefined>(undefined);
   const [statusQuery, setStatusQuery] = useState('');
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusRequiresAuth, setStatusRequiresAuth] = useState(false);
   const [statusSearched, setStatusSearched] = useState(false);
   const [isVerifiedRecordView, setIsVerifiedRecordView] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
@@ -199,20 +202,48 @@ export const HomePage: React.FC = () => {
     },
   ];
 
-  const runStatusLookup = (rawQuery: string) => {
+  const runStatusLookup = async (rawQuery: string) => {
     const cleaned = rawQuery.trim();
     setPayDueQuery(cleaned);
     setStatusQuery(cleaned);
     setStatusSearched(true);
+    setStatusError(null);
+    setStatusRequiresAuth(false);
     setIsVerifiedRecordView(false);
     setStatusRecord(undefined);
-    setMaskedStatusRecord(payDueService.findMaskedByQuery(cleaned));
+    setMaskedStatusRecord(undefined);
+
+    if (!isFirebaseConfigured) {
+      setMaskedStatusRecord(payDueService.findMaskedByQuery(cleaned));
+      return;
+    }
+
+    if (!cleaned) {
+      setStatusError('Please enter your exact Invoice / Bill ID.');
+      return;
+    }
+
+    setIsVerifying(true);
+    try {
+      const result = await payDueService.verifyRecord(cleaned, undefined, user, isAdmin);
+      if (result.success && result.record && result.verified) {
+        setStatusRecord(result.record);
+        setIsVerifiedRecordView(true);
+      } else {
+        setStatusRequiresAuth(Boolean(result.requiresAuth));
+        setStatusError(result.error || 'No verified invoice found for your account with this reference.');
+      }
+    } catch (err: any) {
+      setStatusError(err?.message || 'Unable to verify invoice right now.');
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handlePayDueSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runStatusLookup(payDueQuery);
     setStatusModalOpen(true);
+    void runStatusLookup(payDueQuery);
   };
 
   const handleOpenVerifiedRecord = async () => {
@@ -811,7 +842,11 @@ export const HomePage: React.FC = () => {
                   <div className="relative">
                     <input
                       type="text"
-                      placeholder="Enter your order ID / Mobile No."
+                      placeholder={
+                        isFirebaseConfigured
+                          ? 'Enter exact Invoice / Bill ID'
+                          : 'Enter your order ID / Mobile No.'
+                      }
                       value={payDueQuery}
                       onChange={(e) => setPayDueQuery(e.target.value)}
                       className="w-full bg-transparent border border-[#332A20] rounded-md px-3.5 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-[#D8B47A]"
@@ -905,19 +940,39 @@ export const HomePage: React.FC = () => {
               </h3>
             </div>
 
-            {/* Case 1: No matching record found */}
+            {/* Case 1: No matching / authorized record found */}
             {!maskedStatusRecord && !statusRecord ? (
               <div className="space-y-4 py-2">
                 <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-3 text-xs text-rose-200">
                   <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <h5 className="font-semibold text-white text-sm">No Record Found</h5>
+                  <div className="flex-1">
+                    <h5 className="font-semibold text-white text-sm">
+                      {isVerifying ? 'Verifying Invoice...' : statusRequiresAuth ? 'Sign In Required' : 'No Record Found'}
+                    </h5>
                     <p className="mt-1 text-gray-300">
-                      No matching jewellery order or invoice was found for: <strong className="text-rose-300">&quot;{statusQuery || 'empty'}&quot;</strong>
+                      {statusError || (
+                        <>
+                          No matching jewellery order or invoice was found for: <strong className="text-rose-300">&quot;{statusQuery || 'empty'}&quot;</strong>
+                        </>
+                      )}
                     </p>
-                    <p className="mt-1 text-gray-400 text-[11px]">
-                      Please verify your Order ID (e.g. <code>AUR-INV-2026-8941</code>) or your registered 10-digit mobile number.
-                    </p>
+                    {!isFirebaseConfigured && (
+                      <p className="mt-1 text-gray-400 text-[11px]">
+                        Please verify your Order ID (e.g. <code>AUR-INV-2026-8941</code>) or your registered 10-digit mobile number.
+                      </p>
+                    )}
+                    {statusRequiresAuth && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusModalOpen(false);
+                          navigate('/account');
+                        }}
+                        className="mt-3 px-4 py-2 rounded-lg bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-[11px] font-bold uppercase tracking-wider"
+                      >
+                        Sign In to Verify Invoice
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -925,11 +980,15 @@ export const HomePage: React.FC = () => {
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    runStatusLookup(payDueQuery);
+                    void runStatusLookup(payDueQuery);
                   }}
                   className="space-y-2 pt-2"
                 >
-                  <label className="text-xs text-gray-400 block">Search with another Order ID or Mobile Number:</label>
+                  <label className="text-xs text-gray-400 block">
+                    {isFirebaseConfigured
+                      ? 'Search with your exact Invoice / Bill ID:'
+                      : 'Search with another Order ID or Mobile Number:'}
+                  </label>
                   <div className="flex gap-2">
                     <input
                       type="text"
@@ -940,33 +999,36 @@ export const HomePage: React.FC = () => {
                     />
                     <button
                       type="submit"
-                      className="px-4 py-2 rounded-lg bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-xs font-bold uppercase tracking-wider"
+                      disabled={isVerifying}
+                      className="px-4 py-2 rounded-lg bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-xs font-bold uppercase tracking-wider disabled:opacity-50"
                     >
-                      Search
+                      {isVerifying ? 'Checking...' : 'Search'}
                     </button>
                   </div>
                 </form>
 
-                {/* Quick Sample Lookups */}
-                <div className="pt-2 border-t border-[#241F18]">
-                  <span className="text-[11px] text-gray-400 block mb-2">Or test with demo order records:</span>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() => runStatusLookup('AUR-INV-2026-8941')}
-                      className="px-3 py-1.5 rounded-lg bg-[#18140F] border border-[#2B2319] hover:border-[#D8B47A] text-[11px] text-[#D8B47A]"
-                    >
-                      AUR-INV-2026-8941 (Partially Paid)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => runStatusLookup('AUR-INV-2026-9023')}
-                      className="px-3 py-1.5 rounded-lg bg-[#18140F] border border-[#2B2319] hover:border-[#D8B47A] text-[11px] text-gray-300"
-                    >
-                      AUR-INV-2026-9023 (Pending / Unverified)
-                    </button>
+                {/* Quick Sample Lookups (offline demo mode only) */}
+                {!isFirebaseConfigured && (
+                  <div className="pt-2 border-t border-[#241F18]">
+                    <span className="text-[11px] text-gray-400 block mb-2">Or test with demo order records:</span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void runStatusLookup('AUR-INV-2026-8941')}
+                        className="px-3 py-1.5 rounded-lg bg-[#18140F] border border-[#2B2319] hover:border-[#D8B47A] text-[11px] text-[#D8B47A]"
+                      >
+                        AUR-INV-2026-8941 (Partially Paid)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void runStatusLookup('AUR-INV-2026-9023')}
+                        className="px-3 py-1.5 rounded-lg bg-[#18140F] border border-[#2B2319] hover:border-[#D8B47A] text-[11px] text-gray-300"
+                      >
+                        AUR-INV-2026-9023 (Pending / Unverified)
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             ) : !isVerifiedRecordView || !statusRecord ? (
               /* Case 2: Matching record found — Masked Status View (until verification succeeds) */
@@ -1155,10 +1217,16 @@ export const HomePage: React.FC = () => {
                 <div className="pt-3 border-t border-[#241F18] flex flex-col sm:flex-row gap-2.5">
                   <button
                     type="button"
-                    onClick={() => setIsVerifiedRecordView(false)}
+                    onClick={() => {
+                      setIsVerifiedRecordView(false);
+                      if (isFirebaseConfigured) {
+                        setStatusRecord(undefined);
+                        setStatusError(null);
+                      }
+                    }}
                     className="py-2.5 px-4 rounded-xl bg-[#18140F] hover:bg-[#251E17] border border-[#2B2319] text-gray-300 text-xs font-semibold"
                   >
-                    ← Back to Summary
+                    {isFirebaseConfigured ? '← Check Another Invoice' : '← Back to Summary'}
                   </button>
 
                   <button

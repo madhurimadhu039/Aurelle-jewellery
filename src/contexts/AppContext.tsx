@@ -3,6 +3,7 @@ import { Product, CartItem, MetalRateData, UserProfile } from '../types';
 import { rateService } from '../services/rateService';
 import { authService } from '../services/authService';
 import { productService } from '../services/productService';
+import { payDueService } from '../services/payDueService';
 import { AuthRequiredModal } from '../components/AuthRequiredModal';
 
 interface Toast {
@@ -356,6 +357,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = async () => {
     await authService.logout();
+    payDueService.clearCache();
     setUser(null);
     setIsAdmin(false);
     showToast('Signed out successfully', 'info');

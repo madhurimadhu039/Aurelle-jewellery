@@ -107,6 +107,8 @@ export const AdminPage: React.FC = () => {
   const [newBillNumber, setNewBillNumber] = useState('');
   const [newBillCustomer, setNewBillCustomer] = useState('');
   const [newBillPhone, setNewBillPhone] = useState('');
+  const [newBillEmail, setNewBillEmail] = useState('');
+  const [newBillCustomerId, setNewBillCustomerId] = useState('');
   const [newBillTotal, setNewBillTotal] = useState(150000);
   const [newBillItem, setNewBillItem] = useState('');
 
@@ -457,13 +459,18 @@ export const AdminPage: React.FC = () => {
       alert('Customer name and phone number are required');
       return;
     }
+    if (!newBillCustomerId.trim() && !newBillEmail.trim()) {
+      alert('Customer Firebase UID or registered email is required to bind this invoice securely.');
+      return;
+    }
 
     try {
       await payDueService.createRecord({
-        billNumber: newBillNumber || `AUR-INV-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+        billNumber: newBillNumber.trim() || `AUR-INV-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+        customerId: newBillCustomerId.trim() || undefined,
         customerName: newBillCustomer.trim(),
         customerPhone: newBillPhone.trim(),
-        customerEmail: 'patron@example.com',
+        customerEmail: newBillEmail.trim().toLowerCase(),
         totalAmount: Number(newBillTotal),
         amountPaid: 0,
         balanceDue: Number(newBillTotal),
@@ -475,6 +482,8 @@ export const AdminPage: React.FC = () => {
       showToast('Customer invoice created successfully', 'success');
       setNewBillCustomer('');
       setNewBillPhone('');
+      setNewBillEmail('');
+      setNewBillCustomerId('');
       setNewBillItem('');
       setNewBillNumber('');
     } catch (err: any) {
@@ -1356,6 +1365,26 @@ export const AdminPage: React.FC = () => {
                       placeholder="98XXXXXXXX"
                       value={newBillPhone}
                       onChange={(e) => setNewBillPhone(e.target.value)}
+                      className="w-full bg-[#18140F] border border-[#2C2720] rounded p-2 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-gray-400 block mb-1">Customer Firebase UID (customerId)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Firebase Auth UID"
+                      value={newBillCustomerId}
+                      onChange={(e) => setNewBillCustomerId(e.target.value)}
+                      className="w-full bg-[#18140F] border border-[#2C2720] rounded p-2 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-gray-400 block mb-1">Customer Registered Email</label>
+                    <input
+                      type="email"
+                      placeholder="patron@domain.com"
+                      value={newBillEmail}
+                      onChange={(e) => setNewBillEmail(e.target.value)}
                       className="w-full bg-[#18140F] border border-[#2C2720] rounded p-2 text-white"
                     />
                   </div>
