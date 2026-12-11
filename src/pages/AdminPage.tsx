@@ -33,11 +33,11 @@ import { payDueService } from '../services/payDueService';
 import { rateService } from '../services/rateService';
 import { schemeService } from '../services/schemeService';
 import { ledgerService } from '../services/ledgerService';
+import { existingJewelleryService } from '../services/existingJewelleryService';
 import { authService } from '../services/authService';
 import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { isValidAuthenticatedUid, resolveCustomerUidFromRecords } from '../services/schemeLedgerSync';
 import { Product, PayDueRecord, ExistingJewellerySubmission, Scheme, SchemeEnrollment, LedgerEntry } from '../types';
-import { MOCK_SUBMISSIONS } from '../data/mockData';
 
 export const AdminPage: React.FC = () => {
   const { 
@@ -114,10 +114,9 @@ export const AdminPage: React.FC = () => {
   const [newBillItem, setNewBillItem] = useState('');
 
   // Submissions
-  const [submissions, setSubmissions] = useState<ExistingJewellerySubmission[]>(() => {
-    const saved = localStorage.getItem('aurelle_existing_submissions');
-    return saved ? JSON.parse(saved) : MOCK_SUBMISSIONS;
-  });
+  const [submissions, setSubmissions] = useState<ExistingJewellerySubmission[]>(() =>
+    existingJewelleryService.getSubmissions(true)
+  );
 
   // Schemes State
   const [schemes, setSchemes] = useState<Scheme[]>(() => schemeService.getSchemes());
@@ -165,6 +164,9 @@ export const AdminPage: React.FC = () => {
     }).catch(() => {});
     schemeService.fetchEnrollmentsFromFirestore(true).then((remoteEnrollments) => {
       if (remoteEnrollments) setEnrollments(remoteEnrollments);
+    }).catch(() => {});
+    existingJewelleryService.fetchFromFirestore(true).then((remoteSubs) => {
+      if (remoteSubs) setSubmissions(remoteSubs);
     }).catch(() => {});
   }, [isAdmin]);
 
@@ -712,11 +714,10 @@ export const AdminPage: React.FC = () => {
         notes: `Purity Assay Verified: ${sub.description}`,
       });
 
-      const updated = submissions.map((s) =>
-        s.id === sub.id ? { ...s, status: 'VERIFIED' as const, staffNotes: `Assay Verified: Valuation ₹${valuation.toLocaleString('en-IN')}` } : s
-      );
-      setSubmissions(updated);
-      localStorage.setItem('aurelle_existing_submissions', JSON.stringify(updated));
+      const staffNotes = `Assay Verified: Valuation ₹${valuation.toLocaleString('en-IN')}`;
+      await existingJewelleryService.updateSubmissionStatus(sub.id, 'VERIFIED', staffNotes);
+      setSubmissions(existingJewelleryService.getSubmissions(true));
+      existingJewelleryService.fetchFromFirestore(true).then((r) => setSubmissions(r)).catch(() => {});
       setLedgerEntries(ledgerService.getEntries());
       ledgerService.fetchFromFirestore(undefined, true).then((r) => setLedgerEntries(r)).catch(() => {});
 
@@ -728,13 +729,17 @@ export const AdminPage: React.FC = () => {
   };
 
   // Update Submission Status
-  const handleUpdateSubmissionStatus = (id: string, newStatus: ExistingJewellerySubmission['status']) => {
-    const updated = submissions.map((sub) => 
-      sub.id === id ? { ...sub, status: newStatus } : sub
-    );
-    setSubmissions(updated);
-    localStorage.setItem('aurelle_existing_submissions', JSON.stringify(updated));
-    showToast(`Submission status updated to ${newStatus}`, 'success');
+  const handleUpdateSubmissionStatus = async (id: string, newStatus: ExistingJewellerySubmission['status']) => {
+    try {
+      await existingJewelleryService.updateSubmissionStatus(id, newStatus);
+      setSubmissions(existingJewelleryService.getSubmissions(true));
+      existingJewelleryService.fetchFromFirestore(true).then((r) => setSubmissions(r)).catch(() => {});
+      showToast(`Submission status updated to ${newStatus}`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to update submission status in Firestore';
+      showToast(msg, 'error');
+      alert(msg);
+    }
   };
 
   // =========================================================
