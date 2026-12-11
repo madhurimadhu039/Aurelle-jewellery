@@ -11,20 +11,25 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { UserProfile } from '../types';
 import { LAST_AUTH_UID_STORAGE_KEY, PAY_DUES_STORAGE_KEY } from './payDueVerification';
+import { clearAllCartWishlistCaches } from './cartWishlistSync';
 
 const AUTH_USER_KEY = 'aurelle_auth_user_cache';
 
 function syncPayDueCacheForUid(nextUid: string | null): void {
   try {
+    const previousUid = localStorage.getItem(LAST_AUTH_UID_STORAGE_KEY);
     if (!nextUid) {
       localStorage.removeItem(PAY_DUES_STORAGE_KEY);
       localStorage.removeItem(LAST_AUTH_UID_STORAGE_KEY);
+      if (previousUid) {
+        clearAllCartWishlistCaches(localStorage, previousUid);
+      }
       return;
     }
 
-    const previousUid = localStorage.getItem(LAST_AUTH_UID_STORAGE_KEY);
     if (previousUid && previousUid !== nextUid) {
       localStorage.removeItem(PAY_DUES_STORAGE_KEY);
+      clearAllCartWishlistCaches(localStorage, previousUid);
     }
     localStorage.setItem(LAST_AUTH_UID_STORAGE_KEY, nextUid);
   } catch {}
@@ -298,8 +303,11 @@ export const authService = {
    * Secure Sign Out: Clears user cache and signs out of Firebase
    */
   async logout(): Promise<void> {
+    const current = authService.getCurrentUser();
+    const uidToClear = auth?.currentUser?.uid || current?.uid || null;
     localStorage.removeItem(AUTH_USER_KEY);
     syncPayDueCacheForUid(null);
+    clearAllCartWishlistCaches(localStorage, uidToClear);
 
     if (auth) {
       try {
