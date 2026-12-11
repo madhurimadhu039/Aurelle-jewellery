@@ -183,6 +183,7 @@ export interface HeirloomPassport {
 
 export interface ExistingJewellerySubmission {
   id: string;
+  customerId?: string;
   customerName: string;
   phone: string;
   email: string;

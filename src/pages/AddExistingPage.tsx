@@ -3,6 +3,7 @@ import { Upload, CheckCircle2, ShieldCheck, Clock, FileText, ArrowRight } from '
 import { MOCK_SUBMISSIONS } from '../data/mockData';
 import { ExistingJewellerySubmission } from '../types';
 import { useApp } from '../contexts/AppContext';
+import { isValidAuthenticatedUid } from '../services/schemeLedgerSync';
 
 export const AddExistingPage: React.FC = () => {
   const { user, showToast } = useApp();
@@ -23,6 +24,7 @@ export const AddExistingPage: React.FC = () => {
     e.preventDefault();
     const newSubmission: ExistingJewellerySubmission = {
       id: 'sub-' + Date.now(),
+      customerId: isValidAuthenticatedUid(user?.uid) ? user!.uid : undefined,
       customerName: user?.name || 'Patron',
       phone: user?.phone || '+91 98765 43210',
       email: user?.email || 'patron@example.com',
