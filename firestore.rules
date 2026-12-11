@@ -178,7 +178,12 @@ service cloud.firestore {
         resource != null &&
         resource.data.get('customerId', '') == request.auth.uid
       );
-      allow create: if isAuthenticated() && request.auth.uid == request.resource.data.get('customerId', '');
+      allow create: if isAdmin() || (
+        isAuthenticated() &&
+        request.auth.uid == request.resource.data.get('customerId', '') &&
+        request.resource.data.get('status', '') == 'PENDING' &&
+        !request.resource.data.keys().hasAny(['auditedBy', 'updatedAt', 'staffNotes'])
+      );
       allow update, delete: if isAdmin();
     }
   }

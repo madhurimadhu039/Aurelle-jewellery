@@ -1,16 +1,16 @@
-import React, { useState } from 'react';
-import { Upload, CheckCircle2, ShieldCheck, Clock, FileText, ArrowRight } from 'lucide-react';
-import { MOCK_SUBMISSIONS } from '../data/mockData';
+import React, { useEffect, useState } from 'react';
+import { Upload, CheckCircle2 } from 'lucide-react';
 import { ExistingJewellerySubmission } from '../types';
 import { useApp } from '../contexts/AppContext';
-import { isValidAuthenticatedUid } from '../services/schemeLedgerSync';
+import { isFirebaseConfigured } from '../lib/firebase';
+import { existingJewelleryService } from '../services/existingJewelleryService';
+import { isValidSubmissionAuthUid } from '../services/existingJewellerySync';
 
 export const AddExistingPage: React.FC = () => {
   const { user, showToast } = useApp();
-  const [submissions, setSubmissions] = useState<ExistingJewellerySubmission[]>(() => {
-    const saved = localStorage.getItem('aurelle_existing_submissions');
-    return saved ? JSON.parse(saved) : MOCK_SUBMISSIONS;
-  });
+  const [submissions, setSubmissions] = useState<ExistingJewellerySubmission[]>(() =>
+    existingJewelleryService.getSubmissions(false)
+  );
 
   const [description, setDescription] = useState('');
   const [billNumber, setBillNumber] = useState('');
@@ -18,33 +18,68 @@ export const AddExistingPage: React.FC = () => {
   const [metalType, setMetalType] = useState('22K Gold');
   const [weight, setWeight] = useState(15);
   const [hasBill, setHasBill] = useState(true);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const newSubmission: ExistingJewellerySubmission = {
-      id: 'sub-' + Date.now(),
-      customerId: isValidAuthenticatedUid(user?.uid) ? user!.uid : undefined,
-      customerName: user?.name || 'Patron',
-      phone: user?.phone || '+91 98765 43210',
-      email: user?.email || 'patron@example.com',
-      billNumber: billNumber || undefined,
-      purchaseDate: purchaseDate || undefined,
-      description,
-      metalType,
-      purity: metalType.includes('22K') ? '22K' : '18K',
-      estimatedWeightGrams: weight,
-      hasBill,
-      status: 'PENDING',
-      staffNotes: 'Submission received by Aurelle Verification Desk. In-boutique assay or physical verification scheduled.',
-      submittedAt: new Date().toISOString().split('T')[0],
-    };
+  useEffect(() => {
+    if (isFirebaseConfigured && !isValidSubmissionAuthUid(user?.uid)) {
+      setSubmissions([]);
+      return;
+    }
 
-    const updated = [newSubmission, ...submissions];
-    setSubmissions(updated);
-    localStorage.setItem('aurelle_existing_submissions', JSON.stringify(updated));
-    setSubmitted(true);
-    showToast('Jewellery submission received for verification!', 'success');
+    setSubmissions(existingJewelleryService.getSubmissions(false));
+
+    let cancelled = false;
+    existingJewelleryService
+      .fetchFromFirestore(false)
+      .then((remote) => {
+        if (!cancelled) {
+          setSubmissions(remote);
+        }
+      })
+      .catch((err) => {
+        console.warn('Could not sync jewellery submissions from Firestore:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+    try {
+      await existingJewelleryService.createSubmission({
+        customerName: user?.name || 'Patron',
+        phone: user?.phone || '',
+        email: user?.email || '',
+        billNumber: billNumber || undefined,
+        purchaseDate: purchaseDate || undefined,
+        description,
+        metalType,
+        purity: metalType.includes('22K') ? '22K' : metalType.includes('24K') ? '24K' : metalType.includes('Silver') ? '925' : '18K',
+        estimatedWeightGrams: weight,
+        hasBill,
+      });
+
+      setSubmissions(existingJewelleryService.getSubmissions(false));
+      existingJewelleryService
+        .fetchFromFirestore(false)
+        .then((remote) => setSubmissions(remote))
+        .catch(() => {});
+      setDescription('');
+      setBillNumber('');
+      setPurchaseDate('');
+      setSubmitted(true);
+      showToast('Jewellery submission received for verification!', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to submit jewellery for verification.';
+      showToast(msg, 'error');
+      alert(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -153,17 +188,21 @@ export const AddExistingPage: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="border border-dashed border-[#2C2720] rounded-xl p-4 text-center bg-[#18140F]/50">
-                  <Upload className="w-6 h-6 text-[#D8B47A] mx-auto mb-1.5" />
+                <div
+                  aria-disabled="true"
+                  className="border border-dashed border-[#2C2720] rounded-xl p-4 text-center bg-[#18140F]/40 opacity-75 cursor-not-allowed"
+                >
+                  <Upload className="w-6 h-6 text-[#D8B47A]/60 mx-auto mb-1.5" />
                   <span className="text-xs text-gray-300 block font-medium">Attach Bill Copy or Jewellery Photographs</span>
-                  <span className="text-[11px] text-gray-500">PNG, JPG, PDF up to 10MB</span>
+                  <span className="text-[11px] text-[#D8B47A] mt-1 block">Photo and bill uploads will be available soon.</span>
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full py-3 rounded-xl bg-[#D8B47A] hover:bg-[#EBD5A8] text-[#090806] text-xs font-bold uppercase tracking-wider transition-colors shadow-lg"
+                  disabled={isSubmitting}
+                  className="w-full py-3 rounded-xl bg-[#D8B47A] hover:bg-[#EBD5A8] disabled:opacity-60 disabled:cursor-not-allowed text-[#090806] text-xs font-bold uppercase tracking-wider transition-colors shadow-lg"
                 >
-                  Submit for Guild Verification
+                  {isSubmitting ? 'Submitting...' : 'Submit for Guild Verification'}
                 </button>
               </form>
             )}

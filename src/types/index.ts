@@ -181,6 +181,14 @@ export interface HeirloomPassport {
   }[];
 }
 
+export interface ExistingJewelleryAttachment {
+  id: string;
+  name: string;
+  contentType: string;
+  sizeBytes: number;
+  storagePath: string;
+}
+
 export interface ExistingJewellerySubmission {
   id: string;
   customerId?: string;
@@ -194,6 +202,7 @@ export interface ExistingJewellerySubmission {
   purity: string;
   estimatedWeightGrams: number;
   hasBill: boolean;
+  attachments?: ExistingJewelleryAttachment[];
   status: 'PENDING' | 'VERIFIED' | 'REJECTED' | 'NEEDS_INFO';
   staffNotes?: string;
   submittedAt: string;

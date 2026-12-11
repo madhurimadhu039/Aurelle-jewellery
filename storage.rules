@@ -7,8 +7,10 @@ service firebase.storage {
     
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.role == 'admin' ||
-        request.auth.token.admin == true
+        request.auth.token.get('role', '') == 'admin' ||
+        request.auth.token.get('admin', false) == true ||
+        (firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)) &&
+         firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.get('active', false) == true)
       );
     }
 
@@ -17,11 +19,16 @@ service firebase.storage {
       allow write: if isAdmin();
     }
 
-    match /submissions/{userId}/{allPaths=**} {
+    match /submissions/{userId}/{submissionId}/{fileName} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
-      allow write: if isAuthenticated() && request.auth.uid == userId
-                    && request.resource.size < 10 * 1024 * 1024
-                    && request.resource.contentType.matches('image/.*|application/pdf');
+      allow create, update: if isAuthenticated()
+                            && request.auth.uid == userId
+                            && request.resource != null
+                            && request.resource.size > 0
+                            && request.resource.size <= 10 * 1024 * 1024
+                            && request.resource.contentType != null
+                            && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|heic|heif)|application/pdf');
+      allow delete: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
     }
   }
 }
