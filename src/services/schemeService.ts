@@ -1,11 +1,25 @@
-import { collection, doc, getDocs, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, setDoc, deleteDoc, query, where } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { Scheme, SchemeEnrollment, SchemePaymentReceipt, UserProfile } from '../types';
 import { MOCK_SCHEMES } from '../data/mockData';
+import { authService } from './authService';
 import { ledgerService } from './ledgerService';
+import {
+  clearSchemeAndLedgerCaches,
+  ENROLLMENTS_ADMIN_CACHE_KEY,
+  ENROLLMENTS_DEMO_STORAGE_KEY,
+  filterEnrollmentsForPrincipal,
+  getUserEnrollmentsCacheKey,
+  isEnrollmentOwnedByUid,
+  isValidAuthenticatedUid,
+  readStoredEnrollments,
+  SCHEMES_STORAGE_KEY,
+  sortEnrollmentsNewestFirst,
+  writeStoredEnrollments,
+} from './schemeLedgerSync';
 
-const SCHEMES_KEY = 'aurelle_schemes';
-const ENROLLMENTS_KEY = 'aurelle_scheme_enrollments';
+const SCHEMES_KEY = SCHEMES_STORAGE_KEY;
+const ENROLLMENTS_KEY = ENROLLMENTS_DEMO_STORAGE_KEY;
 
 export interface VerifyPaymentPayload {
   enrollmentId: string;
@@ -16,6 +30,7 @@ export interface VerifyPaymentPayload {
   user?: UserProfile | null;
   notes?: string;
   gatewaySignature?: string;
+  enrollment?: SchemeEnrollment;
 }
 
 export interface VerifyPaymentResult {
@@ -59,6 +74,27 @@ export const schemeService = {
   },
 
   async saveScheme(scheme: Scheme): Promise<Scheme> {
+    if (isFirebaseConfigured) {
+      if (!db) {
+        throw new Error('Firestore database is currently unavailable. Scheme could not be saved.');
+      }
+      const isVerifiedAdmin = await authService.checkIsAdmin(auth?.currentUser);
+      if (!isVerifiedAdmin) {
+        throw new Error('Scheme update denied: administrator privileges are required.');
+      }
+      try {
+        await setDoc(doc(db, 'schemes', scheme.id), scheme, { merge: true });
+      } catch (e: any) {
+        const code = typeof e?.code === 'string' ? e.code : '';
+        if (code === 'permission-denied' || code.includes('permission')) {
+          throw new Error('Scheme write denied: administrator privileges are required.');
+        }
+        throw new Error(
+          e?.message || 'Unable to save scheme to the Aurelle database. Please try again.'
+        );
+      }
+    }
+
     const schemes = schemeService.getSchemes();
     const existingIndex = schemes.findIndex((s) => s.id === scheme.id);
     if (existingIndex >= 0) {
@@ -67,34 +103,111 @@ export const schemeService = {
       schemes.unshift(scheme);
     }
     localStorage.setItem(SCHEMES_KEY, JSON.stringify(schemes));
-
-    if (isFirebaseConfigured && db) {
-      try {
-        await setDoc(doc(db, 'schemes', scheme.id), scheme, { merge: true });
-      } catch (e) {
-        console.warn('Error syncing scheme to Firestore:', e);
-      }
-    }
     return scheme;
   },
 
   async deleteScheme(id: string): Promise<void> {
-    const schemes = schemeService.getSchemes().filter((s) => s.id !== id);
-    localStorage.setItem(SCHEMES_KEY, JSON.stringify(schemes));
-
-    if (isFirebaseConfigured && db) {
+    if (isFirebaseConfigured) {
+      if (!db) {
+        throw new Error('Firestore database is currently unavailable. Scheme could not be deleted.');
+      }
+      const isVerifiedAdmin = await authService.checkIsAdmin(auth?.currentUser);
+      if (!isVerifiedAdmin) {
+        throw new Error('Scheme deletion denied: administrator privileges are required.');
+      }
       try {
         await deleteDoc(doc(db, 'schemes', id));
-      } catch (e) {
-        console.warn('Error deleting scheme from Firestore:', e);
+      } catch (e: any) {
+        const code = typeof e?.code === 'string' ? e.code : '';
+        if (code === 'permission-denied' || code.includes('permission')) {
+          throw new Error('Scheme deletion denied: administrator privileges are required.');
+        }
+        throw new Error(
+          e?.message || 'Unable to delete scheme from the Aurelle database. Please try again.'
+        );
       }
     }
+
+    const schemes = schemeService.getSchemes().filter((s) => s.id !== id);
+    localStorage.setItem(SCHEMES_KEY, JSON.stringify(schemes));
   },
 
   /**
-   * Reads raw stored enrollments or initializes the specimen demo folio
+   * Synchronizes scheme enrollments from Firestore.
+   * - Verified admins fetch all /scheme_enrollments documents.
+   * - Authenticated customers query strictly where customerId == auth.currentUser.uid.
+   * - Unauthenticated visitors receive [] (never sample/demo folios in Firebase mode).
+   */
+  async fetchEnrollmentsFromFirestore(isAdmin = false): Promise<SchemeEnrollment[]> {
+    if (!isFirebaseConfigured) {
+      return schemeService.getEnrollments(authService.getCurrentUser(), isAdmin);
+    }
+
+    try {
+      localStorage.removeItem(ENROLLMENTS_KEY);
+    } catch {}
+
+    const currentUid = auth?.currentUser?.uid || null;
+    if (!isValidAuthenticatedUid(currentUid)) {
+      return [];
+    }
+
+    const verifiedAdmin = await authService.checkIsAdmin(auth?.currentUser);
+
+    if (db) {
+      try {
+        if (verifiedAdmin) {
+          const snap = await getDocs(collection(db, 'scheme_enrollments'));
+          const remote: SchemeEnrollment[] = [];
+          snap.forEach((d) => remote.push({ id: d.id, ...(d.data() as any) }));
+          const filtered = filterEnrollmentsForPrincipal(remote, {
+            isFirebaseConfigured: true,
+            isAdmin: true,
+            authUid: currentUid,
+          });
+          writeStoredEnrollments(localStorage, ENROLLMENTS_ADMIN_CACHE_KEY, filtered);
+          return filtered;
+        }
+
+        const q = query(
+          collection(db, 'scheme_enrollments'),
+          where('customerId', '==', currentUid)
+        );
+        const snap = await getDocs(q);
+        const remote: SchemeEnrollment[] = [];
+        snap.forEach((d) => remote.push({ id: d.id, ...(d.data() as any) }));
+        const filtered = filterEnrollmentsForPrincipal(remote, {
+          isFirebaseConfigured: true,
+          isAdmin: false,
+          authUid: currentUid,
+        });
+        writeStoredEnrollments(localStorage, getUserEnrollmentsCacheKey(currentUid), filtered);
+        return filtered;
+      } catch (e) {
+        console.warn('Could not read scheme enrollments from Firestore:', e);
+      }
+    }
+
+    // Scoped offline fallback in Firebase mode: strictly scoped to the verified caller
+    const cacheKey = verifiedAdmin
+      ? ENROLLMENTS_ADMIN_CACHE_KEY
+      : getUserEnrollmentsCacheKey(currentUid);
+    const cached = readStoredEnrollments(localStorage, cacheKey);
+    return filterEnrollmentsForPrincipal(cached, {
+      isFirebaseConfigured: true,
+      isAdmin: verifiedAdmin,
+      authUid: currentUid,
+    });
+  },
+
+  /**
+   * Reads raw stored enrollments for offline/demo mode ONLY.
    */
   getAllRawEnrollments(): SchemeEnrollment[] {
+    if (isFirebaseConfigured) {
+      return [];
+    }
+
     const data = localStorage.getItem(ENROLLMENTS_KEY);
     if (data) {
       try {
@@ -107,7 +220,7 @@ export const schemeService = {
       }
     }
 
-    // Default specimen demonstration record (clearly flagged as isSampleData)
+    // Default specimen demonstration record (demo mode only)
     const defaultEnrollment: SchemeEnrollment[] = [
       {
         id: 'AUR-SCH-DEMO-901',
@@ -157,38 +270,36 @@ export const schemeService = {
   },
 
   /**
-   * Get scheme enrollments strictly filtered by customer privacy rules.
-   * - Admins see all enrollments.
-   * - Logged-in patrons see ONLY their own records.
-   * - Unauthenticated guests receive either specimen demonstration or empty list.
+   * Get scheme enrollments strictly isolated by authenticated Firebase UID in production mode.
    */
   getEnrollments(filterUser?: UserProfile | null, isAdmin = false): SchemeEnrollment[] {
-    const raw = schemeService.getAllRawEnrollments();
-
-    if (isAdmin) {
-      return raw;
-    }
-
-    if (filterUser && filterUser.email) {
-      const userEmail = filterUser.email.trim().toLowerCase();
-      const userPhoneDigits = (filterUser.phone || '').replace(/\D/g, '');
-      const userUid = filterUser.uid;
-
-      const userEnrollments = raw.filter((e) => {
-        if (e.customerEmail && e.customerEmail.toLowerCase() === userEmail) return true;
-        if (userPhoneDigits.length >= 4 && e.customerPhone) {
-          const recPhoneDigits = e.customerPhone.replace(/\D/g, '');
-          if (recPhoneDigits.endsWith(userPhoneDigits) || userPhoneDigits.endsWith(recPhoneDigits)) return true;
-        }
-        if (userUid && e.customerUid && e.customerUid === userUid) return true;
-        return false;
+    if (isFirebaseConfigured) {
+      const currentUid = auth?.currentUser?.uid || null;
+      if (!isValidAuthenticatedUid(currentUid)) {
+        return [];
+      }
+      const isAdminSession = isAdmin && authService.getCurrentUser()?.role === 'admin';
+      const cacheKey = isAdminSession
+        ? ENROLLMENTS_ADMIN_CACHE_KEY
+        : getUserEnrollmentsCacheKey(currentUid);
+      const cached = readStoredEnrollments(localStorage, cacheKey);
+      return filterEnrollmentsForPrincipal(cached, {
+        isFirebaseConfigured: true,
+        isAdmin: isAdminSession,
+        authUid: currentUid,
       });
-
-      return userEnrollments;
     }
 
-    // Unauthenticated guest: return only specimen data
-    return raw.filter((e) => e.isSampleData === true);
+    const raw = schemeService.getAllRawEnrollments();
+    return filterEnrollmentsForPrincipal(raw, {
+      isFirebaseConfigured: false,
+      isAdmin,
+      demoUser: filterUser,
+    });
+  },
+
+  clearCaches(uid?: string | null): void {
+    clearSchemeAndLedgerCaches(localStorage, uid, { isFirebaseConfigured });
   },
 
   /**
@@ -256,15 +367,26 @@ export const schemeService = {
   },
 
   /**
-   * Check for duplicate transaction references across all schemes and customer ledger
+   * Check for duplicate transaction references across caller's visible enrollments and customer ledger
    */
-  isDuplicateTransactionRef(transactionRef: string, excludeReceiptNo?: string): boolean {
+  isDuplicateTransactionRef(
+    transactionRef: string,
+    excludeReceiptNo?: string,
+    enrollment?: SchemeEnrollment
+  ): boolean {
     if (!transactionRef || !transactionRef.trim()) return false;
     const cleaned = transactionRef.trim().toLowerCase();
 
-    // Check across all scheme payment histories
-    const rawEnrollments = schemeService.getAllRawEnrollments();
-    for (const enr of rawEnrollments) {
+    const enrollmentsToCheck = enrollment
+      ? [enrollment]
+      : isFirebaseConfigured
+      ? schemeService.getEnrollments(
+          authService.getCurrentUser(),
+          authService.getCurrentUser()?.role === 'admin'
+        )
+      : schemeService.getAllRawEnrollments();
+
+    for (const enr of enrollmentsToCheck) {
       for (const p of enr.paymentsHistory || []) {
         if (excludeReceiptNo && p.receiptNo === excludeReceiptNo) continue;
         if (p.transactionRef && p.transactionRef.trim().toLowerCase() === cleaned) {
@@ -276,7 +398,7 @@ export const schemeService = {
       }
     }
 
-    // Check across ledger entries
+    // Check across caller's scoped ledger entries
     const ledger = ledgerService.getEntries();
     const foundLedger = ledger.find(
       (l) => l.refNumber && l.refNumber.trim().toLowerCase() === cleaned
@@ -299,11 +421,9 @@ export const schemeService = {
     const scheme = schemes.find((s) => s.id === details.schemeId);
     if (!scheme) throw new Error('Scheme not found in catalog');
 
-    const enrollments = schemeService.getAllRawEnrollments();
-
     if (isFirebaseConfigured) {
       const authUid = auth?.currentUser?.uid;
-      if (!auth?.currentUser || !authUid) {
+      if (!auth?.currentUser || !isValidAuthenticatedUid(authUid)) {
         throw new Error('Please sign in with an authenticated patron account before enrolling in a savings scheme.');
       }
 
@@ -331,10 +451,19 @@ export const schemeService = {
       }
 
       const createdEnrollment = data.enrollment as SchemeEnrollment;
-      const updatedEnrollments = [createdEnrollment, ...enrollments];
-      localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(updatedEnrollments));
+      const userCacheKey = getUserEnrollmentsCacheKey(authUid);
+      const existingUserCache = readStoredEnrollments(localStorage, userCacheKey).filter(
+        (e) => e.id !== createdEnrollment.id
+      );
+      writeStoredEnrollments(
+        localStorage,
+        userCacheKey,
+        sortEnrollmentsNewestFirst([createdEnrollment, ...existingUserCache])
+      );
       return createdEnrollment;
     }
+
+    const enrollments = schemeService.getAllRawEnrollments();
 
     const today = new Date();
     const maturity = new Date();
@@ -399,62 +528,99 @@ export const schemeService = {
   },
 
   /**
+   * Fetches an enrollment folio from Firestore in Firebase mode without relying on localStorage.
+   */
+  async lookupEnrollmentForPayment(
+    enrollmentId: string,
+    fallbackEnrollment?: SchemeEnrollment
+  ): Promise<SchemeEnrollment | null> {
+    if (!isFirebaseConfigured) {
+      if (fallbackEnrollment) return fallbackEnrollment;
+      return (
+        schemeService.getAllRawEnrollments().find((e) => e.id === enrollmentId) || null
+      );
+    }
+
+    if (db && auth?.currentUser) {
+      try {
+        const snap = await getDoc(doc(db, 'scheme_enrollments', enrollmentId));
+        if (!snap.exists()) {
+          return null;
+        }
+        return { id: snap.id, ...(snap.data() as any) } as SchemeEnrollment;
+      } catch (e: any) {
+        const code = typeof e?.code === 'string' ? e.code : '';
+        if (code === 'permission-denied' || code.includes('permission')) {
+          throw new Error(
+            'Access denied: You are only permitted to remit installments for your own savings scheme folios.'
+          );
+        }
+        console.warn('Could not read enrollment from Firestore:', e);
+      }
+    }
+
+    return fallbackEnrollment || null;
+  },
+
+  /**
    * Secure backend-verified installment payment workflow.
    * Handles SUCCESS, PENDING, FAILED, CANCELLED, and DUPLICATE transaction checks.
    */
   async verifyAndPayInstallment(payload: VerifyPaymentPayload): Promise<VerifyPaymentResult> {
-    const rawEnrollments = schemeService.getAllRawEnrollments();
-    const targetIndex = rawEnrollments.findIndex((e) => e.id === payload.enrollmentId);
-    if (targetIndex === -1) {
-      throw new Error(`Scheme folio "${payload.enrollmentId}" was not found.`);
-    }
-
-    const target = rawEnrollments[targetIndex];
-
-    // Customer Privacy Check: Patron can only pay their own scheme (unless Admin)
-    if (payload.user && payload.user.role !== 'admin') {
-      const uEmail = payload.user.email?.toLowerCase().trim();
-      const uPhone = (payload.user.phone || '').replace(/\D/g, '');
-      const tEmail = target.customerEmail?.toLowerCase().trim();
-      const tPhone = (target.customerPhone || '').replace(/\D/g, '');
-
-      const isOwner = (uEmail && uEmail === tEmail) || (uPhone.length >= 4 && tPhone.endsWith(uPhone));
-      if (!isOwner && !target.isSampleData) {
-        throw new Error('Access denied: You are only permitted to remit installments for your own savings scheme folios.');
-      }
-    }
-
-    // Check completion
-    const stats = schemeService.calculateEnrollmentStats(target);
-    if (stats.isFullyPaid) {
-      throw new Error(`This scheme has completed all ${target.tenureMonths - 1} required patron installments and is ready for jewellery redemption on ${target.maturityDate}.`);
-    }
-
-    const nextInstallmentNo = stats.nextInstallmentNumber;
-
-    // Strict validation: Amount must match scheduled monthly amount
-    if (Number(payload.amount) !== Number(target.monthlyAmount)) {
-      throw new Error(`Remittance amount mismatch: You must remit the scheduled monthly deposit of ₹${target.monthlyAmount}. Entered: ₹${payload.amount}.`);
-    }
-
-    // Strict validation: Transaction Ref must be present
     const cleanedRef = (payload.transactionRef || '').trim();
     if (!cleanedRef || cleanedRef.length < 5) {
-      throw new Error('Please enter a valid Bank UTR, UPI Reference Number, or Payment Transaction ID (minimum 5 characters).');
-    }
-
-    // Duplicate Check: Check if reference was already recorded
-    if (payload.testScenario === 'duplicate' || schemeService.isDuplicateTransactionRef(cleanedRef)) {
-      throw new Error(`Duplicate transaction reference "${cleanedRef}". This reference has already been credited. Each installment requires a unique bank reference.`);
+      throw new Error(
+        'Please enter a valid Bank UTR, UPI Reference Number, or Payment Transaction ID (minimum 5 characters).'
+      );
     }
 
     if (isFirebaseConfigured) {
-      if (!auth?.currentUser) {
+      if (!auth?.currentUser || !isValidAuthenticatedUid(auth.currentUser.uid)) {
         throw new Error(
           'Authentication required: Please sign in before verifying a scheme installment.'
         );
       }
 
+      const currentUid = auth.currentUser.uid;
+      const isVerifiedAdmin = await authService.checkIsAdmin(auth.currentUser);
+      const target = await schemeService.lookupEnrollmentForPayment(
+        payload.enrollmentId,
+        payload.enrollment
+      );
+
+      if (!target) {
+        throw new Error(`Scheme folio "${payload.enrollmentId}" was not found.`);
+      }
+
+      if (!isVerifiedAdmin && !isEnrollmentOwnedByUid(target, currentUid)) {
+        throw new Error(
+          'Access denied: You are only permitted to remit installments for your own savings scheme folios.'
+        );
+      }
+
+      const stats = schemeService.calculateEnrollmentStats(target);
+      if (stats.isFullyPaid) {
+        throw new Error(
+          `This scheme has completed all ${target.tenureMonths - 1} required patron installments and is ready for jewellery redemption on ${target.maturityDate}.`
+        );
+      }
+
+      if (Number(payload.amount) !== Number(target.monthlyAmount)) {
+        throw new Error(
+          `Remittance amount mismatch: You must remit the scheduled monthly deposit of ₹${target.monthlyAmount}. Entered: ₹${payload.amount}.`
+        );
+      }
+
+      if (
+        payload.testScenario === 'duplicate' ||
+        schemeService.isDuplicateTransactionRef(cleanedRef, undefined, target)
+      ) {
+        throw new Error(
+          `Duplicate transaction reference "${cleanedRef}". This reference has already been credited. Each installment requires a unique bank reference.`
+        );
+      }
+
+      const nextInstallmentNo = stats.nextInstallmentNumber;
       const idToken = await auth.currentUser.getIdToken();
       const response = await fetch('/api/verify-scheme-payment', {
         method: 'POST',
@@ -481,26 +647,91 @@ export const schemeService = {
       });
 
       const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data?.success || data?.status !== 'SUCCESS' || !data?.enrollment || !data?.receipt) {
+      if (
+        !response.ok ||
+        !data?.success ||
+        data?.status !== 'SUCCESS' ||
+        !data?.enrollment ||
+        !data?.receipt
+      ) {
         throw new Error(
-          data?.error || 'Installment verification failed on the server. Your folio was not modified.'
+          data?.error ||
+            'Installment verification failed on the server. Your folio was not modified.'
         );
       }
 
       const serverEnrollment = data.enrollment as SchemeEnrollment;
       const serverReceipt = data.receipt as SchemePaymentReceipt;
-      const updatedEnrollments = rawEnrollments.map((enr, idx) =>
-        idx === targetIndex ? serverEnrollment : enr
-      );
-      localStorage.setItem(ENROLLMENTS_KEY, JSON.stringify(updatedEnrollments));
+
+      const cacheKey = isVerifiedAdmin
+        ? ENROLLMENTS_ADMIN_CACHE_KEY
+        : getUserEnrollmentsCacheKey(currentUid);
+      const cached = readStoredEnrollments(localStorage, cacheKey);
+      const updatedCache = cached.some((e) => e.id === serverEnrollment.id)
+        ? cached.map((e) => (e.id === serverEnrollment.id ? serverEnrollment : e))
+        : [serverEnrollment, ...cached];
+      writeStoredEnrollments(localStorage, cacheKey, sortEnrollmentsNewestFirst(updatedCache));
 
       return {
         success: true,
         status: 'SUCCESS',
-        message: data.message || `Installment #${serverReceipt.installmentNo} verified and recorded successfully!`,
+        message:
+          data.message ||
+          `Installment #${serverReceipt.installmentNo} verified and recorded successfully!`,
         enrollment: serverEnrollment,
         receipt: serverReceipt,
       };
+    }
+
+    const rawEnrollments = schemeService.getAllRawEnrollments();
+    const targetIndex = rawEnrollments.findIndex((e) => e.id === payload.enrollmentId);
+    if (targetIndex === -1) {
+      throw new Error(`Scheme folio "${payload.enrollmentId}" was not found.`);
+    }
+
+    const target = rawEnrollments[targetIndex];
+
+    // Customer Privacy Check: Patron can only pay their own scheme (unless Admin)
+    if (payload.user && payload.user.role !== 'admin') {
+      const uEmail = payload.user.email?.toLowerCase().trim();
+      const uPhone = (payload.user.phone || '').replace(/\D/g, '');
+      const tEmail = target.customerEmail?.toLowerCase().trim();
+      const tPhone = (target.customerPhone || '').replace(/\D/g, '');
+
+      const isOwner =
+        (uEmail && uEmail === tEmail) || (uPhone.length >= 4 && tPhone.endsWith(uPhone));
+      if (!isOwner && !target.isSampleData) {
+        throw new Error(
+          'Access denied: You are only permitted to remit installments for your own savings scheme folios.'
+        );
+      }
+    }
+
+    // Check completion
+    const stats = schemeService.calculateEnrollmentStats(target);
+    if (stats.isFullyPaid) {
+      throw new Error(
+        `This scheme has completed all ${target.tenureMonths - 1} required patron installments and is ready for jewellery redemption on ${target.maturityDate}.`
+      );
+    }
+
+    const nextInstallmentNo = stats.nextInstallmentNumber;
+
+    // Strict validation: Amount must match scheduled monthly amount
+    if (Number(payload.amount) !== Number(target.monthlyAmount)) {
+      throw new Error(
+        `Remittance amount mismatch: You must remit the scheduled monthly deposit of ₹${target.monthlyAmount}. Entered: ₹${payload.amount}.`
+      );
+    }
+
+    // Duplicate Check: Check if reference was already recorded
+    if (
+      payload.testScenario === 'duplicate' ||
+      schemeService.isDuplicateTransactionRef(cleanedRef, undefined, target)
+    ) {
+      throw new Error(
+        `Duplicate transaction reference "${cleanedRef}". This reference has already been credited. Each installment requires a unique bank reference.`
+      );
     }
 
     // Demo / offline mode when Firebase is not configured
@@ -586,10 +817,16 @@ export const schemeService = {
   /**
    * Backwards-compatible payInstallment method (used by Admin Page certified remittance)
    */
-  async payInstallment(enrollmentId: string, paymentMode: string): Promise<SchemeEnrollment> {
+  async payInstallment(
+    enrollmentId: string,
+    paymentMode: string,
+    enrollmentSnapshot?: SchemeEnrollment
+  ): Promise<SchemeEnrollment> {
     const txnRef = `ADM-REM-${Date.now().toString().slice(-8)}`;
-    const raw = schemeService.getAllRawEnrollments();
-    const target = raw.find((e) => e.id === enrollmentId);
+    const target = await schemeService.lookupEnrollmentForPayment(
+      enrollmentId,
+      enrollmentSnapshot
+    );
     if (!target) throw new Error('Enrollment not found');
 
     const result = await schemeService.verifyAndPayInstallment({
@@ -598,6 +835,7 @@ export const schemeService = {
       transactionRef: txnRef,
       amount: target.monthlyAmount,
       notes: 'Direct counter verification by authorized boutique administrator',
+      enrollment: target,
     });
 
     return result.enrollment;

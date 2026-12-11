@@ -10,11 +10,27 @@ import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { authService } from './authService';
 import { LedgerEntry } from '../types';
 import { MOCK_LEDGER_ENTRIES } from '../data/mockData';
+import {
+  calculateLedgerSummary,
+  clearSchemeAndLedgerCaches,
+  computeNetLedgerBalance,
+  getUserLedgerCacheKey,
+  isValidAuthenticatedUid,
+  LEDGER_STORAGE_KEY,
+} from './schemeLedgerSync';
 
-const LEDGER_KEY = 'aurelle_customer_ledger';
+const LEDGER_KEY = LEDGER_STORAGE_KEY;
 
 function getCustomerLedgerKey(uid: string): string {
-  return `${LEDGER_KEY}_${uid}`;
+  return getUserLedgerCacheKey(uid);
+}
+
+function sortLedgerEntriesNewestFirst(entries: LedgerEntry[]): LedgerEntry[] {
+  return [...entries].sort((a, b) => {
+    const dateCompare = (b.date || '').localeCompare(a.date || '');
+    if (dateCompare !== 0) return dateCompare;
+    return (b.id || '').localeCompare(a.id || '');
+  });
 }
 
 function readCachedEntries(storageKey: string, seedDemoIfEmpty = false): LedgerEntry[] {
@@ -69,15 +85,22 @@ export const ledgerService = {
       return entries;
     }
 
-    const currentUid = auth?.currentUser?.uid;
+    const currentUid = auth?.currentUser?.uid || null;
+    if (!isValidAuthenticatedUid(currentUid)) {
+      return [];
+    }
     const isAdminSession = authService.getCurrentUser()?.role === 'admin';
 
     // When a customer filter is supplied (or caller is not an admin session), strictly scope to authenticated UID
     if (filterCustomerId !== undefined || !isAdminSession) {
-      return currentUid ? readCustomerEntries(currentUid) : [];
+      return readCustomerEntries(currentUid);
     }
 
     return readCachedEntries(LEDGER_KEY, false);
+  },
+
+  clearCaches(uid?: string | null): void {
+    clearSchemeAndLedgerCaches(localStorage, uid, { isFirebaseConfigured });
   },
 
   /**
@@ -100,12 +123,13 @@ export const ledgerService = {
           const snap = await getDocs(collection(db, 'ledgers'));
           const remote: LedgerEntry[] = [];
           snap.forEach((d) => remote.push({ id: d.id, ...(d.data() as any) }));
-          localStorage.setItem(LEDGER_KEY, JSON.stringify(remote));
-          return remote;
+          const sorted = sortLedgerEntriesNewestFirst(remote);
+          localStorage.setItem(LEDGER_KEY, JSON.stringify(sorted));
+          return sorted;
         }
 
         // Customers query Firestore strictly by their authenticated Firebase UID
-        if (!currentUid) {
+        if (!isValidAuthenticatedUid(currentUid)) {
           return [];
         }
         const q = query(
@@ -120,8 +144,9 @@ export const ledgerService = {
             remote.push(item);
           }
         });
-        localStorage.setItem(getCustomerLedgerKey(currentUid), JSON.stringify(remote));
-        return remote;
+        const sorted = sortLedgerEntriesNewestFirst(remote);
+        localStorage.setItem(getCustomerLedgerKey(currentUid), JSON.stringify(sorted));
+        return sorted;
       } catch (e) {
         console.warn('Could not read ledgers from Firestore:', e);
       }
@@ -131,7 +156,42 @@ export const ledgerService = {
     if (isAdminUser) {
       return readCachedEntries(LEDGER_KEY, false);
     }
-    return currentUid ? readCustomerEntries(currentUid) : [];
+    return isValidAuthenticatedUid(currentUid) ? readCustomerEntries(currentUid) : [];
+  },
+
+  /**
+   * Allows verified admins to look up a customer's UID from Firestore /users by email or phone.
+   */
+  async resolveCustomerUidFromUsers(hint: { email?: string; phone?: string }): Promise<string> {
+    if (!isFirebaseConfigured || !db) return '';
+    const isAdminUser = await authService.checkIsAdmin(auth?.currentUser);
+    if (!isAdminUser) return '';
+
+    const normalizedEmail = typeof hint.email === 'string' ? hint.email.trim().toLowerCase() : '';
+    if (normalizedEmail) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', normalizedEmail))
+        );
+        if (snap.size === 1) {
+          return snap.docs[0].id;
+        }
+      } catch {}
+    }
+
+    const cleanedPhone = typeof hint.phone === 'string' ? hint.phone.trim() : '';
+    if (cleanedPhone) {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'users'), where('phone', '==', cleanedPhone))
+        );
+        if (snap.size === 1) {
+          return snap.docs[0].id;
+        }
+      } catch {}
+    }
+
+    return '';
   },
 
   async addEntry(entry: Omit<LedgerEntry, 'id' | 'balance'> & { balance?: number }): Promise<LedgerEntry> {
@@ -150,23 +210,59 @@ export const ledgerService = {
         throw new Error('Firestore database is currently unavailable. Ledger entry could not be recorded.');
       }
 
+      // Retain the target customer's UID when provided; never stamp the admin's UID onto customer records
+      const targetCustomerId = entry.customerId?.trim() || undefined;
+      if (!isValidAuthenticatedUid(targetCustomerId)) {
+        throw new Error(
+          'Customer Firebase UID (customerId) is required so the customer can securely view this ledger entry.'
+        );
+      }
+
       const entries = readCachedEntries(LEDGER_KEY, false);
       if (entry.refNumber) {
-        const existing = entries.find((e) => e.refNumber === entry.refNumber);
-        if (existing) {
-          return existing;
+        const existingLocal = entries.find((e) => e.refNumber === entry.refNumber);
+        if (existingLocal) {
+          return existingLocal;
+        }
+        try {
+          const existingRemote = await getDocs(
+            query(collection(db, 'ledgers'), where('refNumber', '==', entry.refNumber))
+          );
+          if (!existingRemote.empty) {
+            const firstDoc = existingRemote.docs[0];
+            return { id: firstDoc.id, ...(firstDoc.data() as any) } as LedgerEntry;
+          }
+        } catch {}
+      }
+
+      // Compute customer running balance strictly from authoritative Firestore ledger entries
+      let priorNetBalance = 0;
+      if (entry.balance === undefined) {
+        try {
+          const customerSnap = await getDocs(
+            query(collection(db, 'ledgers'), where('customerId', '==', targetCustomerId))
+          );
+          const remoteCustomerEntries: LedgerEntry[] = [];
+          customerSnap.forEach((d) =>
+            remoteCustomerEntries.push({ id: d.id, ...(d.data() as any) })
+          );
+          priorNetBalance = computeNetLedgerBalance(remoteCustomerEntries);
+        } catch (e: any) {
+          console.warn('Could not query authoritative Firestore ledger balance:', e);
+          const code = typeof e?.code === 'string' ? e.code : '';
+          if (code === 'permission-denied' || code.includes('permission')) {
+            throw new Error(
+              'Ledger balance verification denied: administrator privileges are required.'
+            );
+          }
+          throw new Error(
+            'Unable to verify the customer ledger balance from Firestore. Ledger entry was not recorded; please try again.'
+          );
         }
       }
 
-      // Retain the target customer's UID when provided; never stamp the admin's UID onto customer records
-      const targetCustomerId = entry.customerId?.trim() || undefined;
-      const customerEntries = targetCustomerId
-        ? entries.filter((e) => e.customerId === targetCustomerId)
-        : normalizedCustomerEmail
-        ? entries.filter((e) => e.customerEmail?.trim().toLowerCase() === normalizedCustomerEmail)
-        : [];
-      const lastBalance = customerEntries.length > 0 ? customerEntries[0].balance : 0;
-      const computedBalance = entry.balance ?? (lastBalance + (entry.debit || 0) - (entry.credit || 0));
+      const computedBalance =
+        entry.balance ?? (priorNetBalance + (entry.debit || 0) - (entry.credit || 0));
 
       const newEntry: LedgerEntry = stripUndefinedFields({
         ...entry,
@@ -235,13 +331,13 @@ export const ledgerService = {
 
   calculateBalance(filterCustomerId?: string): { totalDebit: number; totalCredit: number; netBalance: number } {
     const entries = ledgerService.getEntries(filterCustomerId);
-    const totalDebit = entries.reduce((sum, item) => sum + item.debit, 0);
-    const totalCredit = entries.reduce((sum, item) => sum + item.credit, 0);
-    return {
-      totalDebit,
-      totalCredit,
-      netBalance: totalDebit - totalCredit,
-    };
+    return calculateLedgerSummary(entries);
+  },
+
+  calculateBalanceFromEntries(
+    entries: LedgerEntry[]
+  ): { totalDebit: number; totalCredit: number; netBalance: number } {
+    return calculateLedgerSummary(entries);
   },
 };
 

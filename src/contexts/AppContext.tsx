@@ -11,6 +11,7 @@ import {
   createInitialAuthSyncState,
   startAuthSyncEffect,
 } from '../services/cartWishlistSync';
+import { clearSchemeAndLedgerCaches } from '../services/schemeLedgerSync';
 import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { AuthRequiredModal } from '../components/AuthRequiredModal';
 
@@ -514,6 +515,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await authService.logout();
     payDueService.clearCache();
     cartWishlistService.clearCaches(uidToClear);
+    clearSchemeAndLedgerCaches(localStorage, uidToClear, { isFirebaseConfigured });
     cartRef.current = [];
     wishlistRef.current = [];
     setCart([]);

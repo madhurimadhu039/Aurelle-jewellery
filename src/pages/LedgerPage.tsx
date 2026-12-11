@@ -3,31 +3,53 @@ import { BookOpen, Download, Printer, Filter, Calendar, FileText, ArrowDownLeft,
 import { ledgerService } from '../services/ledgerService';
 import { useApp } from '../contexts/AppContext';
 import { LedgerEntry } from '../types';
+import { isFirebaseConfigured } from '../lib/firebase';
+import { isValidAuthenticatedUid } from '../services/schemeLedgerSync';
 
 export const LedgerPage: React.FC = () => {
   const { formatINR, user, isAdmin } = useApp();
   const [filterType, setFilterType] = useState<string>('ALL');
 
-  const customerFilter = isAdmin ? undefined : (user?.email || user?.uid);
-  const [entries, setEntries] = useState<LedgerEntry[]>(() => ledgerService.getEntries(customerFilter));
+  const customerFilter = isAdmin
+    ? undefined
+    : isFirebaseConfigured
+    ? isValidAuthenticatedUid(user?.uid)
+      ? user!.uid
+      : ''
+    : user?.email || user?.uid;
+  const [entries, setEntries] = useState<LedgerEntry[]>(() =>
+    ledgerService.getEntries(customerFilter)
+  );
 
   useEffect(() => {
-    // Immediate local update when user or admin state changes
+    // Immediately reflect scoped cache or clear stale data when auth state changes
+    if (isFirebaseConfigured && !isAdmin && !isValidAuthenticatedUid(user?.uid)) {
+      setEntries([]);
+      return;
+    }
+
     setEntries(ledgerService.getEntries(customerFilter));
 
-    // Secure Firestore ledger sync
-    if (isAdmin || (user && user.uid && user.uid !== 'patron-guest-demo')) {
-      ledgerService.fetchFromFirestore(customerFilter, isAdmin).then((remote) => {
-        if (remote && remote.length > 0) {
-          setEntries(remote);
-        }
-      }).catch((e) => {
-        console.warn('Could not sync ledger from Firestore:', e);
-      });
+    // Secure Firestore ledger sync (including empty remote results to clear stale cache)
+    if (isAdmin || isValidAuthenticatedUid(user?.uid)) {
+      let cancelled = false;
+      ledgerService
+        .fetchFromFirestore(customerFilter, isAdmin)
+        .then((remote) => {
+          if (!cancelled) {
+            setEntries(Array.isArray(remote) ? remote : []);
+          }
+        })
+        .catch((e) => {
+          console.warn('Could not sync ledger from Firestore:', e);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
   }, [user, isAdmin, customerFilter]);
 
-  const summary = ledgerService.calculateBalance(customerFilter);
+  const summary = ledgerService.calculateBalanceFromEntries(entries);
 
   const filteredEntries = filterType === 'ALL'
     ? entries

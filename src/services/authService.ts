@@ -12,6 +12,7 @@ import { auth, db, isFirebaseConfigured } from '../lib/firebase';
 import { UserProfile } from '../types';
 import { LAST_AUTH_UID_STORAGE_KEY, PAY_DUES_STORAGE_KEY } from './payDueVerification';
 import { clearAllCartWishlistCaches } from './cartWishlistSync';
+import { clearSchemeAndLedgerCaches } from './schemeLedgerSync';
 
 const AUTH_USER_KEY = 'aurelle_auth_user_cache';
 
@@ -23,6 +24,7 @@ function syncPayDueCacheForUid(nextUid: string | null): void {
       localStorage.removeItem(LAST_AUTH_UID_STORAGE_KEY);
       if (previousUid) {
         clearAllCartWishlistCaches(localStorage, previousUid);
+        clearSchemeAndLedgerCaches(localStorage, previousUid, { isFirebaseConfigured });
       }
       return;
     }
@@ -30,6 +32,7 @@ function syncPayDueCacheForUid(nextUid: string | null): void {
     if (previousUid && previousUid !== nextUid) {
       localStorage.removeItem(PAY_DUES_STORAGE_KEY);
       clearAllCartWishlistCaches(localStorage, previousUid);
+      clearSchemeAndLedgerCaches(localStorage, previousUid, { isFirebaseConfigured });
     }
     localStorage.setItem(LAST_AUTH_UID_STORAGE_KEY, nextUid);
   } catch {}
@@ -308,6 +311,7 @@ export const authService = {
     localStorage.removeItem(AUTH_USER_KEY);
     syncPayDueCacheForUid(null);
     clearAllCartWishlistCaches(localStorage, uidToClear);
+    clearSchemeAndLedgerCaches(localStorage, uidToClear, { isFirebaseConfigured });
 
     if (auth) {
       try {

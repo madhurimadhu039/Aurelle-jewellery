@@ -23,10 +23,12 @@ import confetti from 'canvas-confetti';
 import { schemeService } from '../services/schemeService';
 import { Scheme, SchemeEnrollment, SchemePaymentReceipt } from '../types';
 import { useApp } from '../contexts/AppContext';
+import { isFirebaseConfigured } from '../lib/firebase';
+import { isValidAuthenticatedUid } from '../services/schemeLedgerSync';
 
 export const SchemePage: React.FC = () => {
   const { formatINR, user, isAdmin, showToast } = useApp();
-  const schemes = schemeService.getSchemes();
+  const [schemes, setSchemes] = useState<Scheme[]>(() => schemeService.getSchemes());
 
   // Enrollments loaded based on user authentication / admin status
   const [enrollments, setEnrollments] = useState<SchemeEnrollment[]>(() => 
@@ -62,7 +64,31 @@ export const SchemePage: React.FC = () => {
   const [enrollEmail, setEnrollEmail] = useState(user?.email || '');
   const [enrollPhone, setEnrollPhone] = useState(user?.phone || '');
 
-  // Reload enrollments whenever user or admin state changes
+  // Sync scheme catalog from Firestore on mount
+  useEffect(() => {
+    let cancelled = false;
+    schemeService
+      .fetchSchemesFromFirestore()
+      .then((remoteSchemes) => {
+        if (cancelled || !Array.isArray(remoteSchemes) || remoteSchemes.length === 0) return;
+        setSchemes(remoteSchemes);
+        setSelectedScheme((prev) => {
+          const updatedSelected = remoteSchemes.find((s) => s.id === prev.id) || remoteSchemes[0];
+          if (updatedSelected && !updatedSelected.monthlyOptions.includes(monthlyAmount)) {
+            setMonthlyAmount(updatedSelected.minAmount);
+          }
+          return updatedSelected;
+        });
+      })
+      .catch((err) => {
+        console.warn('Could not sync scheme catalog from Firestore:', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Reload and sync enrollments from Firestore whenever user or admin state changes
   useEffect(() => {
     setEnrollments(schemeService.getEnrollments(user, isAdmin));
     if (user) {
@@ -70,6 +96,27 @@ export const SchemePage: React.FC = () => {
       if (user.email) setEnrollEmail(user.email);
       if (user.phone) setEnrollPhone(user.phone);
     }
+
+    if (isFirebaseConfigured && !isAdmin && !isValidAuthenticatedUid(user?.uid)) {
+      setEnrollments([]);
+      return;
+    }
+
+    let cancelled = false;
+    schemeService
+      .fetchEnrollmentsFromFirestore(isAdmin)
+      .then((remote) => {
+        if (!cancelled) {
+          setEnrollments(remote);
+        }
+      })
+      .catch((err) => {
+        console.warn('Could not sync scheme enrollments from Firestore:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [user, isAdmin]);
 
   // Lock body scroll and handle Escape key for all modals
@@ -114,6 +161,10 @@ export const SchemePage: React.FC = () => {
       });
 
       setEnrollments(schemeService.getEnrollments(user, isAdmin));
+      schemeService
+        .fetchEnrollmentsFromFirestore(isAdmin)
+        .then((remote) => setEnrollments(remote))
+        .catch(() => {});
       setEnrollModalOpen(false);
       setActiveTab('my-enrollments');
       showToast(`Enrolled successfully in ${selectedScheme.name}!`, 'success');
@@ -154,11 +205,16 @@ export const SchemePage: React.FC = () => {
         amount: activeEnrollmentForPayment.monthlyAmount,
         testScenario,
         user,
+        enrollment: activeEnrollmentForPayment,
       });
 
       // Refresh enrollments from data layer
       const updatedList = schemeService.getEnrollments(user, isAdmin);
       setEnrollments(updatedList);
+      schemeService
+        .fetchEnrollmentsFromFirestore(isAdmin)
+        .then((remote) => setEnrollments(remote))
+        .catch(() => {});
       const updatedActive = updatedList.find((e) => e.id === activeEnrollmentForPayment.id) || result.enrollment;
       setActiveEnrollmentForPayment(updatedActive);
 
@@ -416,9 +472,13 @@ export const SchemePage: React.FC = () => {
               <div className="bg-[#1A150E] border border-[#D8B47A]/30 rounded-xl p-4 flex items-start gap-3">
                 <Info className="w-5 h-5 text-[#D8B47A] flex-shrink-0 mt-0.5" />
                 <div className="text-xs text-[#D1C7BA] space-y-1">
-                  <strong className="text-white block font-medium">Guest Demonstration Mode</strong>
+                  <strong className="text-white block font-medium">
+                    {isFirebaseConfigured ? 'Patron Sign-In Required' : 'Guest Demonstration Mode'}
+                  </strong>
                   <span>
-                    You are currently browsing the public demonstration portfolio. To view and manage your genuine personal savings scheme folio, please sign in to your Aurelle patron account.
+                    {isFirebaseConfigured
+                      ? 'Please sign in to your Aurelle patron account to view and manage your personal savings scheme folios.'
+                      : 'You are currently browsing the public demonstration portfolio. To view and manage your genuine personal savings scheme folio, please sign in to your Aurelle patron account.'}
                   </span>
                 </div>
               </div>

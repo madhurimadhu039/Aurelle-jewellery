@@ -34,7 +34,8 @@ import { rateService } from '../services/rateService';
 import { schemeService } from '../services/schemeService';
 import { ledgerService } from '../services/ledgerService';
 import { authService } from '../services/authService';
-import { auth } from '../lib/firebase';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
+import { isValidAuthenticatedUid, resolveCustomerUidFromRecords } from '../services/schemeLedgerSync';
 import { Product, PayDueRecord, ExistingJewellerySubmission, Scheme, SchemeEnrollment, LedgerEntry } from '../types';
 import { MOCK_SUBMISSIONS } from '../data/mockData';
 
@@ -136,6 +137,8 @@ export const AdminPage: React.FC = () => {
   const [ledgerCustomerFilter, setLedgerCustomerFilter] = useState('');
   const [ledgerModalOpen, setLedgerModalOpen] = useState(false);
   const [ledCustomer, setLedCustomer] = useState('');
+  const [ledCustomerId, setLedCustomerId] = useState('');
+  const [ledCustomerEmail, setLedCustomerEmail] = useState('');
   const [ledPhone, setLedPhone] = useState('');
   const [ledRef, setLedRef] = useState('');
   const [ledType, setLedType] = useState<'PURCHASE' | 'PAYMENT' | 'REFUND' | 'ADJUSTMENT'>('ADJUSTMENT');
@@ -144,15 +147,26 @@ export const AdminPage: React.FC = () => {
   const [ledDesc, setLedDesc] = useState('');
   const [ledNotes, setLedNotes] = useState('');
 
-  // Sync Pay Dues and Ledgers from Firestore for Admin
+  // Sync Scheme catalog on mount, and sync Pay Dues, Scheme Enrollments, and Ledgers for Admin
   useEffect(() => {
+    schemeService.fetchSchemesFromFirestore().then((remoteSchemes) => {
+      if (remoteSchemes && remoteSchemes.length > 0) setSchemes(remoteSchemes);
+    }).catch(() => {});
+
+    if (!isAdmin && isFirebaseConfigured) {
+      return;
+    }
+
     payDueService.fetchFromFirestore(undefined, true).then((dues) => {
-      if (dues && dues.length > 0) setPayDues(dues);
+      if (dues) setPayDues(dues);
     }).catch(() => {});
     ledgerService.fetchFromFirestore(undefined, true).then((entries) => {
-      if (entries && entries.length > 0) setLedgerEntries(entries);
+      if (entries) setLedgerEntries(entries);
     }).catch(() => {});
-  }, []);
+    schemeService.fetchEnrollmentsFromFirestore(true).then((remoteEnrollments) => {
+      if (remoteEnrollments) setEnrollments(remoteEnrollments);
+    }).catch(() => {});
+  }, [isAdmin]);
 
   // Subscribe to product updates so the admin table reflects AppContext's admin Firestore sync
   useEffect(() => {
@@ -531,27 +545,46 @@ export const AdminPage: React.FC = () => {
       benefits: schBenefits.split(',').map((b) => b.trim()).filter(Boolean),
       terms: schTerms.split(',').map((t) => t.trim()).filter(Boolean),
     };
-    await schemeService.saveScheme(payload);
-    setSchemes(schemeService.getSchemes());
-    setSchemeModalOpen(false);
-    showToast(`Scheme "${payload.name}" saved successfully`, 'success');
+    try {
+      await schemeService.saveScheme(payload);
+      setSchemes(schemeService.getSchemes());
+      setSchemeModalOpen(false);
+      showToast(`Scheme "${payload.name}" saved successfully`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save scheme to Firestore';
+      showToast(msg, 'error');
+      alert(msg);
+    }
   };
 
   const handleDeleteScheme = async (id: string, name: string) => {
     if (window.confirm(`Delete savings scheme "${name}"?`)) {
-      await schemeService.deleteScheme(id);
-      setSchemes(schemeService.getSchemes());
-      showToast('Scheme deleted', 'info');
+      try {
+        await schemeService.deleteScheme(id);
+        setSchemes(schemeService.getSchemes());
+        showToast('Scheme deleted', 'info');
+      } catch (err: any) {
+        const msg = err?.message || 'Failed to delete scheme from Firestore';
+        showToast(msg, 'error');
+        alert(msg);
+      }
     }
   };
 
-  const handleAdminRecordSchemePayment = async (enrollmentId: string) => {
+  const handleAdminRecordSchemePayment = async (enrollment: SchemeEnrollment) => {
     try {
-      const updated = await schemeService.payInstallment(enrollmentId, 'In-Boutique Certified Remittance');
-      setEnrollments([...schemeService.getEnrollments()]);
+      const updated = await schemeService.payInstallment(
+        enrollment.id,
+        'In-Boutique Certified Remittance',
+        enrollment
+      );
+      setEnrollments([...schemeService.getEnrollments(user, isAdmin)]);
       setLedgerEntries(ledgerService.getEntries());
+      schemeService.fetchEnrollmentsFromFirestore(true).then((r) => setEnrollments(r)).catch(() => {});
+      ledgerService.fetchFromFirestore(undefined, true).then((r) => setLedgerEntries(r)).catch(() => {});
       showToast(`Installment #${updated.installmentsPaid} recorded for ${updated.customerName}`, 'success');
     } catch (e: any) {
+      showToast(e?.message || 'Failed to record scheme installment', 'error');
       alert(e.message);
     }
   };
@@ -568,6 +601,28 @@ export const AdminPage: React.FC = () => {
       return;
     }
     try {
+      let resolvedCustomerId = resolveCustomerUidFromRecords(
+        {
+          customerId: ledCustomerId,
+          email: ledCustomerEmail,
+          phone: ledPhone,
+        },
+        [...enrollments, ...payDues, ...ledgerEntries]
+      );
+      if (!resolvedCustomerId && isFirebaseConfigured) {
+        resolvedCustomerId = await ledgerService.resolveCustomerUidFromUsers({
+          email: ledCustomerEmail,
+          phone: ledPhone,
+        });
+      }
+      if (isFirebaseConfigured && !isValidAuthenticatedUid(resolvedCustomerId)) {
+        const msg =
+          'Customer Firebase UID (customerId) is required in production mode so the customer can securely view this ledger entry.';
+        showToast(msg, 'error');
+        alert(msg);
+        return;
+      }
+
       await ledgerService.addEntry({
         date: new Date().toISOString().split('T')[0],
         refNumber: ledRef.trim() || `AUD-ADJ-${Math.floor(100000 + Math.random() * 900000)}`,
@@ -575,14 +630,19 @@ export const AdminPage: React.FC = () => {
         description: ledDesc.trim() || `Administrative ${ledType} adjustment`,
         debit: Number(ledDebit) || 0,
         credit: Number(ledCredit) || 0,
+        customerId: resolvedCustomerId || undefined,
         customerName: ledCustomer.trim(),
         customerPhone: ledPhone.trim(),
+        customerEmail: ledCustomerEmail.trim().toLowerCase() || undefined,
         auditAdmin: user?.name || user?.email || 'Authorized Administrator',
         notes: ledNotes.trim(),
       });
       setLedgerEntries(ledgerService.getEntries());
+      ledgerService.fetchFromFirestore(undefined, true).then((r) => setLedgerEntries(r)).catch(() => {});
       setLedgerModalOpen(false);
       setLedCustomer('');
+      setLedCustomerId('');
+      setLedCustomerEmail('');
       setLedPhone('');
       setLedRef('');
       setLedDebit(0);
@@ -610,6 +670,32 @@ export const AdminPage: React.FC = () => {
     }
 
     try {
+      let resolvedCustomerId = resolveCustomerUidFromRecords(
+        {
+          customerId: sub.customerId,
+          email: sub.email,
+          phone: sub.phone,
+        },
+        [...enrollments, ...payDues, ...ledgerEntries]
+      );
+      if (!resolvedCustomerId && isFirebaseConfigured) {
+        resolvedCustomerId = await ledgerService.resolveCustomerUidFromUsers({
+          email: sub.email,
+          phone: sub.phone,
+        });
+      }
+      if (isFirebaseConfigured && !isValidAuthenticatedUid(resolvedCustomerId)) {
+        const promptedUid = window.prompt(
+          `Enter the Customer Firebase UID (customerId) for ${sub.customerName} (${sub.email || sub.phone}) so this assay credit appears in their personal ledger:`,
+          ''
+        );
+        if (!promptedUid || !isValidAuthenticatedUid(promptedUid)) {
+          showToast('Valid Customer Firebase UID is required to credit the customer ledger.', 'error');
+          return;
+        }
+        resolvedCustomerId = promptedUid.trim();
+      }
+
       // Register exchange credit in Customer Ledger first
       await ledgerService.addEntry({
         date: new Date().toISOString().split('T')[0],
@@ -618,8 +704,10 @@ export const AdminPage: React.FC = () => {
         description: `Old-Gold Exchange Credit: ${sub.metalType} (${sub.estimatedWeightGrams}g)`,
         debit: 0,
         credit: valuation,
+        customerId: resolvedCustomerId || undefined,
         customerName: sub.customerName,
         customerPhone: sub.phone,
+        customerEmail: sub.email?.trim().toLowerCase() || undefined,
         auditAdmin: user?.name || 'Assay Desk Master',
         notes: `Purity Assay Verified: ${sub.description}`,
       });
@@ -630,6 +718,7 @@ export const AdminPage: React.FC = () => {
       setSubmissions(updated);
       localStorage.setItem('aurelle_existing_submissions', JSON.stringify(updated));
       setLedgerEntries(ledgerService.getEntries());
+      ledgerService.fetchFromFirestore(undefined, true).then((r) => setLedgerEntries(r)).catch(() => {});
 
       showToast(`Assay verified and credit of ₹${valuation.toLocaleString('en-IN')} added to ${sub.customerName}'s ledger!`, 'success');
     } catch (err: any) {
@@ -1530,7 +1619,7 @@ export const AdminPage: React.FC = () => {
                         <td className="p-3.5 text-right">
                           <button
                             type="button"
-                            onClick={() => handleAdminRecordSchemePayment(enr.id)}
+                            onClick={() => handleAdminRecordSchemePayment(enr)}
                             className="px-2.5 py-1 rounded bg-[#D8B47A]/20 text-[#D8B47A] hover:bg-[#D8B47A] hover:text-[#090806] font-semibold text-[10px] transition-colors"
                           >
                             + Record Payment
@@ -1893,6 +1982,28 @@ export const AdminPage: React.FC = () => {
                     placeholder="98XXXXXXXX"
                     value={ledPhone}
                     onChange={(e) => setLedPhone(e.target.value)}
+                    className="w-full bg-[#18140F] border border-[#2B2319] rounded-lg p-2.5 text-white"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
+                <div>
+                  <label className="text-gray-300 block mb-1">Customer Firebase UID (customerId)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Firebase Auth UID"
+                    value={ledCustomerId}
+                    onChange={(e) => setLedCustomerId(e.target.value)}
+                    className="w-full bg-[#18140F] border border-[#2B2319] rounded-lg p-2.5 text-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-gray-300 block mb-1">Customer Email</label>
+                  <input
+                    type="email"
+                    placeholder="patron@domain.com"
+                    value={ledCustomerEmail}
+                    onChange={(e) => setLedCustomerEmail(e.target.value)}
                     className="w-full bg-[#18140F] border border-[#2B2319] rounded-lg p-2.5 text-white"
                   />
                 </div>

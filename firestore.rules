@@ -167,11 +167,8 @@ service cloud.firestore {
         resource != null &&
         resource.data.get('customerId', '') == request.auth.uid
       );
-      allow create: if isAdmin() || (
-        isAuthenticated() &&
-        request.auth.uid == request.resource.data.get('customerId', '')
-      );
-      allow update: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if isAdmin();
     }
 
     // Existing Jewellery verification submissions
